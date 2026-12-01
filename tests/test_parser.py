@@ -61,14 +61,14 @@ def test_reg_flags_resolves_per_arch_x86(x86):
 
 
 def test_compound_op_has_operation_ref(x64):
-    ''' eqc is a compound operation: a realization made of operation refs
+    ''' lsd is a compound operation: a realization made of operation refs
         (replacing the old `compose:` mechanism). '''
-    eqc = parser.Parser().get_op('eqc')
-    assert eqc.realizations
-    assert not any(real.is_single_gadget for real in eqc.realizations)
-    steps = eqc.realizations[0].links
+    lsd = parser.Parser().get_op('lsd')
+    assert lsd.realizations
+    assert not any(real.is_single_gadget for real in lsd.realizations)
+    steps = lsd.realizations[0].links
     assert all(isinstance(link, operation.OpRef) for link in steps)
-    assert [link.name for link in steps] == ['sub', 'neg']
+    assert [link.name for link in steps] == ['lc', 'neg', 'and']
 
 
 def _gsp_mov_op2():

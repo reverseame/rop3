@@ -114,6 +114,27 @@ def test_comparison_requires_flags_to_survive(arch, body, clobber, operands):
         list(RopChain(finder).search([dirty], request))
 
 
+@pytest.mark.parametrize('arch,sub_body,neg_body,clobber,operands', [
+    # eqc = sub ; neg: the terminal neg produces the carry that encodes
+    # equality, so a later instruction clobbering the flags must disqualify it.
+    (AArch64_Architecture(), '000001cb', 'e00300eb', '420400b1', ['x0', 'x1']),
+    (X64_Architecture(), '4829d8', '48f7d8', '4885c9', ['rax', 'rbx']),
+])
+def test_eqc_requires_flags_to_survive(arch, sub_body, neg_body, clobber, operands):
+    arch_singleton.initialize(arch)
+    tail = A64_FRAME + A64_RET if isinstance(arch, AArch64_Architecture) else b'\xc3'
+    sub_gadget = _gadget(arch, bytes.fromhex(sub_body) + tail)
+    neg_clean = _gadget(arch, bytes.fromhex(neg_body) + tail)
+    neg_dirty = _gadget(arch, bytes.fromhex(neg_body + clobber) + tail)
+    finder = GadFinder()
+    assert finder.find_op_from_gadgets([sub_gadget, neg_clean], 'eqc', operands)
+    assert not finder.find_op_from_gadgets([sub_gadget, neg_dirty], 'eqc', operands)
+    request = [{'op': 'eqc', 'operands': operands, 'data': 'eqc'}]
+    assert list(RopChain(finder).search([sub_gadget, neg_clean], request))
+    with pytest.raises(RopChainNotFound):
+        list(RopChain(finder).search([sub_gadget, neg_dirty], request))
+
+
 def test_aarch64_non_flag_setting_sub_is_not_comparison():
     arch = AArch64_Architecture()
     arch_singleton.initialize(arch)

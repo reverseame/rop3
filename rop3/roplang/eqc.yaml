@@ -9,8 +9,9 @@ eqc:
         - operation: sub
           op1: op1
           op2: op2
-        - operation: neg
+        - mnemonic: neg
           op1: op1
+          writes: [REG_FLAGS]
 
   arm:
     - steps:

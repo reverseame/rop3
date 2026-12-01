@@ -6,7 +6,7 @@ ltc:
 
   x86:
     - steps:
-        - operation: sub
+        - mnemonic: sub
           op1: op1
           op2: op2
 
