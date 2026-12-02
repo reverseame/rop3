@@ -352,11 +352,22 @@ class Architecture(ABC):
         ''' Whether an operand has the plain value a ROPLang token denotes. '''
         return True
 
+    def is_stack_pointer(self, name: str | int) -> bool:
+        """
+        Whether `name` is the architecture's stack pointer, at any width/spelling
+        (x86 rsp/esp/sp/spl, AArch64 sp/wsp). normalize_reg folds sub-registers
+        and width views up to the canonical register, so this catches them all.
+        The stack pointer drives the ROP chain's control flow, so it must never
+        fill an abstract operand slot -- see is_valid_abstract_reg.
+        """
+        return self.normalize_reg(name) == self.normalize_reg(self.sp)
+
     @abstractmethod
     def is_valid_abstract_reg(self, name: str | int) -> bool:
         """
         Returns whether a register can be used as an abstract one in the
-        architecture
+        architecture. The stack pointer is never valid: binding an abstract
+        operand to it would let the solver clobber the chain's own control flow.
         """
         pass
 

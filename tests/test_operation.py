@@ -254,7 +254,7 @@ def test_same_gadget_group_requires_all_instructions(x64):
 
 def test_register_second_operand_is_detected(x64):
     '''
-    Regression: `add rsp, r8` (a register second operand) must be detected,
+    Regression: `add <reg>, r8` (a register second operand) must be detected,
     including with an unconstrained destination. The register r8 must not be
     confused with the immediate 8, and vice versa.
     '''
@@ -263,12 +263,22 @@ def test_register_second_operand_is_detected(x64):
 
     assert [g.text_repr for g in make_operation('add', ['rsp', 'r8']).filter_gadgets([r8, imm])] \
         == ['add rsp, r8 ; ret']
-    # unconstrained destination, concrete register source
-    assert [g.text_repr for g in make_operation('add', [None, 'r8']).filter_gadgets([r8, imm])] \
-        == ['add rsp, r8 ; ret']
     # the immediate query must not pick up the r8 register gadget
     assert [g.text_repr for g in make_operation('add', ['rsp', '8']).filter_gadgets([r8, imm])] \
         == ['add rsp, 8 ; ret']
+
+    # Unconstrained destination, concrete register source: a general-purpose
+    # destination binds the abstract operand, r8 is detected (not confused with
+    # the immediate 8).
+    rax_r8 = make_gadget(b'\x4c\x01\xc0\xc3', 0x1020)     # add rax, r8 ; ret
+    rax_imm = make_gadget(b'\x48\x83\xc0\x08\xc3', 0x1030)   # add rax, 8 ; ret
+    assert [g.text_repr for g in make_operation('add', [None, 'r8']).filter_gadgets([rax_r8, rax_imm])] \
+        == ['add rax, r8 ; ret']
+
+    # ...but an unconstrained destination must never bind to the stack pointer:
+    # sp drives the chain's control flow (an `add rsp, r8` is a stack pivot, not
+    # a general-register add). A caller wanting it must ask for `rsp` by name.
+    assert make_operation('add', [None, 'r8']).filter_gadgets([r8, imm]) == []
 
 
 def test_reg_alias_substitution_flag(x64):

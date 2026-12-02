@@ -775,5 +775,9 @@ class Operand:
         ''' Whether a concrete register may fill an abstract operand. By default
             only full (canonical-width) registers qualify; with register aliases
             enabled, sub-registers (al, ax, eax) qualify too and are normalized
-            to their full register for assignment and side effects. '''
+            to their full register for assignment and side effects. The stack
+            pointer never qualifies either way -- binding an abstract operand to
+            it would let the solver clobber the chain's own control flow. '''
+        if arch.is_stack_pointer(reg):
+            return False
         return arch_singleton.allow_reg_aliases or arch.is_valid_abstract_reg(reg)

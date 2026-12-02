@@ -88,6 +88,23 @@ def test_is_valid_abstract_reg_width():
     assert not X86_Architecture().is_valid_abstract_reg('rax')
 
 
+def test_abstract_reg_excludes_stack_pointer():
+    ''' The stack pointer drives the chain's control flow, so it must never fill
+        an abstract operand slot -- at any width or spelling. '''
+    x64 = X64_Architecture()
+    assert not x64.is_valid_abstract_reg('rsp')
+    assert x64.is_stack_pointer('rsp') and x64.is_stack_pointer('esp')
+    x86 = X86_Architecture()
+    assert not x86.is_valid_abstract_reg('esp')
+    assert x86.is_stack_pointer('esp') and x86.is_stack_pointer('sp')
+
+    from rop3.archs.aarch64_arch import AArch64_Architecture
+    a64 = AArch64_Architecture()
+    assert not a64.is_valid_abstract_reg('sp')
+    assert a64.is_stack_pointer('sp') and a64.is_stack_pointer('wsp')
+    assert a64.is_valid_abstract_reg('x0')
+
+
 def test_rop_terminations_exclude_ret_imm_by_default():
     arch = X64_Architecture()
     assert all(t['size'] == 1 for t in arch.get_rop_terminations())   # only plain ret

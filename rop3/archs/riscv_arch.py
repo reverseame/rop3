@@ -246,7 +246,7 @@ class RISCV_Architecture(Architecture):
         return 's0'
 
     def is_valid_abstract_reg(self, name: str | int) -> bool:
-        return str(name) in REGS
+        return str(name) in REGS and not self.is_stack_pointer(name)
 
     def is_return(self, insn) -> bool:
         ''' Whether `insn` is a return (`ret` / `c.jr ra`). Drives the framed
