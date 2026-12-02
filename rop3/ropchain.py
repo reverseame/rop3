@@ -315,8 +315,7 @@ class RopChain:
         if not found_any:
             raise RopChainNotFound('no suitable ropchain combination found in DFS')
 
-    @staticmethod
-    def _slot_bindings(op1_key, op2_key, gad, live) -> dict | None:
+    def _slot_bindings(self, op1_key, op2_key, gad, live) -> dict | None:
         '''
         The slots this gadget would newly bind for a step (keyed by their
         canonical live-map name), or None if it cannot bind them consistently. A
@@ -335,8 +334,18 @@ class RopChain:
           * two distinct slots collapsing onto one physical register, whether
             that register is already held by another live slot or is proposed
             for two slots here -- the clobber tracker models one value per
-            register, so sharing silently destroys one slot's value.
+            register, so sharing silently destroys one slot's value;
+          * a FREE placeholder slot (REGn / TMP_REG) binding to the stack
+            pointer -- it drives the chain's control flow, so letting the solver
+            resolve a placeholder to it (e.g. `lc(REG2)` matched by `pop esp`)
+            pivots the stack and clobbers the chain itself. This mirrors
+            GadFinder.is_abstract_reg, which excludes the SP for the legacy Tree
+            engine; the SP stays matchable in gadget search. The pinned pointer
+            aliases REG_SP / REG_BP are NOT free placeholders (resolve_reg_alias
+            maps them to concrete sp/bp), so an intentional pivot written with
+            them -- e.g. jmp/pivot/gsp -- is still allowed.
         '''
+        arch = arch_singleton.arch
         proposed: dict = {}
         for k, v in ((op1_key, gad.slot_op1), (op2_key, gad.slot_op2)):
             if not (_is_generic_slot(k) or _is_concrete_reg(k)):
@@ -346,6 +355,13 @@ class RopChain:
                 continue
             if v is None:
                 return None                         # slot bound to a non-register
+            # A free placeholder is a generic slot the solver may assign to any
+            # register; the pinned aliases REG_SP/REG_BP are not (resolve_reg_alias
+            # rewrites them), so only genuine placeholders are barred from the SP.
+            is_free_slot = (_is_generic_slot(k)
+                            and self.gadfinder.resolve_reg_alias(k) == k)
+            if is_free_slot and arch.is_stack_pointer(v):
+                return None                         # free placeholder -> stack pointer
             if key in proposed:
                 if proposed[key] != v:
                     return None                     # same slot, two registers

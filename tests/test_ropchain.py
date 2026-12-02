@@ -460,6 +460,58 @@ def test_concrete_register_blocks_generic_slot_alias(x64):
         ]
 
 
+def test_free_placeholder_never_binds_stack_pointer(x64):
+    '''
+    A free placeholder slot (REGn) must never resolve to the stack pointer:
+    binding one to rsp (e.g. `lc(REG1)` matched by `pop rsp`) pivots the stack
+    and clobbers the chain's own control flow. `pop rsp` stays matchable in
+    gadget search, but the order-aware assembler must reject it as a placeholder
+    binding and fall back to a real general-purpose register.
+
+    Regression: the SP exclusion lived only in GadFinder.is_abstract_reg, which
+    only the legacy Tree engine consults; the default (free-aware) engine
+    (_assemble_sequential) bound placeholders with no SP check, so any chain --
+    and in particular a `free()`-using one, which forces that engine -- could
+    emit `pop rsp` for a generic slot.
+    '''
+    pop_rsp = make_gadget(b'\x5c\xc3', 0x1000)   # pop rsp ; ret
+    pop_rax = make_gadget(b'\x58\xc3', 0x1010)   # pop rax ; ret
+
+    # With only `pop rsp`, the placeholder REG1 has no legal binding -> no chain.
+    with pytest.raises(ropchain_mod.RopChainNotFound):
+        list(RopChain(GadFinder()).search([pop_rsp], [_op('lc', dst='REG1')]))
+
+    # With a real register available, the placeholder resolves to it, never rsp.
+    results = list(RopChain(GadFinder()).search(
+        [pop_rsp, pop_rax], [_op('lc', dst='REG1')]))
+    assert results
+    for result in results:
+        assert [g.text_repr for g in result] == ['pop rax ; ret']
+
+    # A free()-using chain exercises the default engine on both occurrences;
+    # neither may pivot via rsp.
+    freed = [_op('lc', dst='REG1'), _free('REG1'), _op('lc', dst='REG1')]
+    results = list(RopChain(GadFinder()).search([pop_rsp, pop_rax], freed))
+    assert results
+    for result in results:
+        assert all(g.text_repr != 'pop rsp ; ret' for g in result)
+
+
+def test_explicit_pointer_alias_still_binds_stack_pointer(x64):
+    '''
+    The SP exclusion applies only to FREE placeholders, not the pinned ROPLang
+    pointer aliases REG_SP / REG_BP (resolve_reg_alias maps them to concrete
+    sp/bp). An operation that explicitly references the stack pointer -- gsp
+    (op1 <- REG_SP) -- must still assemble: its REG_SP operand binds to rsp
+    while the destination placeholder resolves to a general-purpose register.
+    '''
+    mov_rax_rsp = make_gadget(b'\x48\x89\xe0\xc3', 0x1000)   # mov rax, rsp ; ret
+    results = list(RopChain(GadFinder()).search(
+        [mov_rax_rsp], [_op('gsp', dst='REG1')]))
+    assert results
+    assert [g.text_repr for g in results[0]] == ['mov rax, rsp ; ret']
+
+
 def test_free_concrete_register_allows_reuse(x64):
     '''
     free(rax) releases the explicit reservation on rax so a later generic slot
