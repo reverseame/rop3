@@ -433,9 +433,14 @@ class GadFinder:
             raise RopChainNotFound(str(exc))
 
     def is_abstract_reg(self, reg):
-        ''' Whether `reg` may fill an abstract operand slot (a canonical-width
-            register for the scanned architecture). '''
-        return arch_singleton.arch.is_valid_abstract_reg(reg)
+        ''' Whether `reg` may be chosen as an abstract placeholder when crafting
+            a chain (a canonical-width register for the scanned architecture).
+            The stack pointer is excluded here -- it drives the chain's control
+            flow, so binding a placeholder to it would let the solver clobber
+            the chain itself. It stays matchable in gadget search, where
+            is_valid_abstract_reg does not exclude it. '''
+        arch = arch_singleton.arch
+        return arch.is_valid_abstract_reg(reg) and not arch.is_stack_pointer(reg)
 
     def resolve_reg_alias(self, name):
         ''' Map the ROPLang stack/base-pointer aliases (REG_SP/REG_BP) to the

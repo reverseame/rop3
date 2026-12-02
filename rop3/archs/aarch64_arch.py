@@ -187,7 +187,7 @@ class AArch64_Architecture(Architecture):
         return 'nzcv'
 
     def is_valid_abstract_reg(self, name: str | int) -> bool:
-        return str(name) in REGS and not self.is_stack_pointer(name)
+        return str(name) in REGS
 
     def is_return(self, insn) -> bool:
         ''' A `ret` (branches to lr/x30). Drives the framed scan's requirement

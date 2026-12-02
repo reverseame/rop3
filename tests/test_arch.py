@@ -88,19 +88,21 @@ def test_is_valid_abstract_reg_width():
     assert not X86_Architecture().is_valid_abstract_reg('rax')
 
 
-def test_abstract_reg_excludes_stack_pointer():
-    ''' The stack pointer drives the chain's control flow, so it must never fill
-        an abstract operand slot -- at any width or spelling. '''
+def test_is_stack_pointer_catches_all_widths():
+    ''' is_stack_pointer recognizes the stack pointer at any width/spelling.
+        The stack pointer stays a valid abstract reg (so gadget search still
+        matches it); it is excluded only when crafting a chain -- see
+        test_gadfinder's is_abstract_reg coverage. '''
     x64 = X64_Architecture()
-    assert not x64.is_valid_abstract_reg('rsp')
+    assert x64.is_valid_abstract_reg('rsp')
     assert x64.is_stack_pointer('rsp') and x64.is_stack_pointer('esp')
     x86 = X86_Architecture()
-    assert not x86.is_valid_abstract_reg('esp')
+    assert x86.is_valid_abstract_reg('esp')
     assert x86.is_stack_pointer('esp') and x86.is_stack_pointer('sp')
 
     from rop3.archs.aarch64_arch import AArch64_Architecture
     a64 = AArch64_Architecture()
-    assert not a64.is_valid_abstract_reg('sp')
+    assert a64.is_valid_abstract_reg('sp')
     assert a64.is_stack_pointer('sp') and a64.is_stack_pointer('wsp')
     assert a64.is_valid_abstract_reg('x0')
 

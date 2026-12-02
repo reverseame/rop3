@@ -280,3 +280,14 @@ def test_ropblock_honors_ret_imm_and_retf_flags(x86):
     assert not any('retf' in r for r in reprs(gadfinder.ROP | gadfinder.ROPBLOCK, retf_buf))
     assert any('retf' in r for r in
                reprs(gadfinder.ROP | gadfinder.ROPBLOCK | gadfinder.RETF, retf_buf))
+
+
+def test_is_abstract_reg_excludes_stack_pointer(x64):
+    ''' is_abstract_reg gates which registers may be chosen as abstract
+        placeholders when crafting a chain. The stack pointer drives the chain's
+        control flow, so it is excluded here (at any width/spelling) even though
+        is_valid_abstract_reg -- used for gadget search -- still accepts it. '''
+    f = gadfinder.GadFinder()
+    assert f.is_abstract_reg('rax')
+    assert not f.is_abstract_reg('rsp')
+    assert not f.is_abstract_reg('esp')

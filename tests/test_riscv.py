@@ -96,9 +96,7 @@ def test_riscv_rop_terminations():
 def test_riscv_abstract_registers():
     arch = RISCV_Architecture()
     assert arch.is_valid_abstract_reg('a0')
-    # The stack pointer drives the chain's control flow, so it must never fill
-    # an abstract operand slot (the solver would otherwise clobber it).
-    assert not arch.is_valid_abstract_reg('sp')
+    assert arch.is_valid_abstract_reg('sp')
     assert not arch.is_valid_abstract_reg('zero')
     assert not arch.is_valid_abstract_reg('x0')
 

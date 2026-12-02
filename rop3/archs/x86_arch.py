@@ -338,10 +338,8 @@ class X86_Architecture(Architecture):
 
     def is_valid_abstract_reg(self, name: str | int) -> bool:
         """
-        Only accept 4 byte registers, never the stack pointer (esp)
+        Only accept 4 byte registers
         """
-        if self.is_stack_pointer(name):
-            return False
         entry = REG_ALIASES.get(str(name))
         if entry and entry[1] == 4:
             return True
@@ -378,10 +376,8 @@ class X64_Architecture(X86_Architecture):
 
     def is_valid_abstract_reg(self, name: str | int) -> bool:
         """
-        Only accept 8 byte registers, never the stack pointer (rsp)
+        Only accept 8 byte registers
         """
-        if self.is_stack_pointer(name):
-            return False
         entry = REG_ALIASES.get(str(name))
         if entry and entry[1] == 8:
             return True
