@@ -53,3 +53,20 @@ def test_version_with_base_and_no_binary_does_not_crash():
 def test_version_alone():
     args = _parse(['--version'])
     assert args.version
+
+
+# --- --alias-window parsing ------------------------------------------------
+
+def test_alias_window_defaults_to_none():
+    args = _parse(['--binary', '/bin/true'])
+    assert args.alias_window is None
+
+
+def test_alias_window_parses_int():
+    args = _parse(['--binary', '/bin/true', '--alias-window', '16'])
+    assert args.alias_window == 16
+
+
+def test_negative_alias_window_is_rejected():
+    with pytest.raises(SystemExit):
+        _parse(['--binary', '/bin/true', '--alias-window', '-1'])

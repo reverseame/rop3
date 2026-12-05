@@ -80,7 +80,8 @@ usage: rop3.py [-h] [-v] [--depth <bytes>] [--all] [--rop | --no-rop]
                [--operands <reg> [<reg> ...]] [--dst <reg>] [--src <reg>]
                [--ropchain <file>] [--exhaustive | --no-exhaustive]
                [--legacy-ropchain | --no-legacy-ropchain]
-               [--symbolic | --no-symbolic] [--interactive] [--jobs <n>]
+               [--symbolic | --no-symbolic] [--alias-window <n>]
+               [--interactive] [--jobs <n>]
                [--cache] [--cache-dir <dir>]
 
 This tool allows you to search for gadgets, operations, and ROP chains using a
@@ -133,7 +134,8 @@ options:
   --legacy-ropchain, --no-legacy-ropchain
                         use the pre-`free` global register-slot resolution for --ropchain assembly (a generic name, e.g. REG1, is one identity for the whole file); free(NAME) is only approximated by a parse-time rename. Default: off (order-aware resolution, where free(NAME) truly releases NAME)
   --symbolic, --no-symbolic
-                        validate each assembled --ropchain solution with a Triton-based concolic emulation pass (requires Triton; skipped, never fatal, if it's absent). Reports memory side effects, stack pivots, and reachability. Default: off
+                        validate each assembled --ropchain solution with a Triton-based concolic emulation pass (requires Triton; skipped, never fatal, if it's absent). After each chain it always prints (not only under --verbose) a memory report: the required stack layout, off-stack pointer dereferences to mine for invalid chains, memory writes (side effects), aliasing/clobber warnings (a read whose value a prior write may have overwritten or written near), stack pivots, and reachability. Default: off
+  --alias-window <n>    proximity in bytes for the --symbolic aliasing/clobber check: a prior off-stack write within <n> bytes of a later read is flagged as a possible clobber. Only meaningful with --symbolic. Default: the architecture pointer size
   --interactive         scan the binary once and drop into an interactive prompt
   --jobs <n>            number of worker processes for the gadget scan (default: 1)
   --cache               cache discovered gadgets on disk and reuse them on repeated runs over the same file and options

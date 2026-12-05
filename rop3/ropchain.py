@@ -94,25 +94,30 @@ class RopChain:
 
     def search_from_files(self, binaries: list[str], ropfile, base=None, badchars=None,
                           badchar_bytes=None, arch=None, symbols=False,
-                          symbolic=False, legacy=False, raw=False) -> Iterator[list[Gadget]]:
+                          symbolic=False, legacy=False, raw=False,
+                          alias_window=None) -> Iterator[list[Gadget]]:
         gadgets = self.gadfinder.find(binaries, base=base, badchars=badchars,
                                       badchar_bytes=badchar_bytes, arch=arch, symbols=symbols,
                                       raw=raw)
         return self.search_from_gadgets(gadgets, ropfile, symbolic=symbolic, legacy=legacy,
                                         binaries=binaries, base=base, badchars=badchars,
-                                        badchar_bytes=badchar_bytes, arch=arch, raw=raw)
+                                        badchar_bytes=badchar_bytes, arch=arch, raw=raw,
+                                        alias_window=alias_window)
 
     def search_from_gadgets(self, gadgets, ropfile, symbolic=False, legacy=False,
                             binaries=None, base=None, badchars=None,
-                            badchar_bytes=None, arch=None, raw=False) -> Iterator[list[Gadget]]:
+                            badchar_bytes=None, arch=None, raw=False,
+                            alias_window=None) -> Iterator[list[Gadget]]:
         ropchain = self._parse_ropfile(ropfile)
         return self.search(gadgets, ropchain, symbolic=symbolic, legacy=legacy,
                            binaries=binaries, base=base, badchars=badchars,
-                           badchar_bytes=badchar_bytes, arch=arch, raw=raw)
+                           badchar_bytes=badchar_bytes, arch=arch, raw=raw,
+                           alias_window=alias_window)
 
     def search(self, gadgets, ropchain, prune_equivalent=True,
                symbolic=False, legacy=False, binaries=None, base=None,
-               badchars=None, badchar_bytes=None, arch=None, raw=False) -> Iterator[list[Gadget]]:
+               badchars=None, badchar_bytes=None, arch=None, raw=False,
+               alias_window=None) -> Iterator[list[Gadget]]:
         '''
         `ropchain` is the parsed request: a list of steps ({op, operands}), or
         a `free(NAME)` directive step ({op: 'free', free: NAME}) releasing a
@@ -150,24 +155,29 @@ class RopChain:
             try:
                 for solution in self._assemble(bundle, prune_equivalent, free_events, legacy):
                     found = True
-                    self._symbolic_check(solution, symbolic)
+                    self._symbolic_check(solution, symbolic, alias_window)
                     yield solution
             except RopChainNotFound:
                 continue
         if not found:
             raise RopChainNotFound('no suitable ropchain combination found')
 
-    def _symbolic_check(self, solution: list[Gadget], symbolic: bool) -> None:
+    def _symbolic_check(self, solution: list[Gadget], symbolic: bool,
+                        alias_window=None) -> None:
         '''
         Final step: symbolically execute the assembled chain, record the stack
         layout / memory accesses it needs, and confirm control reaches the last
-        gadget.
+        gadget. The full memory report (stack layout, dereferences, writes,
+        aliasing warnings) is stored on `last_symbolic_result` and printed by
+        the output layer *after* the chain -- always, not only under --verbose
+        (see utils.output_ropchains). Here we only surface the always-on summary
+        warnings so they appear even for machine-readable output formats.
         '''
         self.last_symbolic_result = None
         if not symbolic:
             return
 
-        result = self._analyzer.analyze_ropchain(solution)
+        result = self._analyzer.analyze_ropchain(solution, alias_window)
         self.last_symbolic_result = result
         if not result.supported:
             debug.info(f'symbolic analysis skipped: {result.error}')
@@ -175,13 +185,16 @@ class RopChain:
         if result.error:
             debug.warning(result.error)
             return
-        for line in result.report_lines():
-            debug.info(line)
-        if result.memory_writes:
+        if result.aliasing_warnings:
             debug.warning(
-                f'concolic emulation observed {len(result.memory_writes)} memory '
-                'write(s): the chain has memory side effects (see the report for '
-                'addresses and values)')
+                f'concolic emulation flagged {len(result.aliasing_warnings)} '
+                'possible memory aliasing/clobber(s): a read may not get the '
+                'value the chain intends (see the report for addresses)')
+        if result.memory_side_effects:
+            debug.warning(
+                f'concolic emulation observed {len(result.memory_side_effects)} '
+                'memory write(s): the chain has memory side effects (see the '
+                'report for addresses and values)')
         if result.pivots:
             debug.warning(
                 f'concolic emulation detected {len(result.pivots)} stack '

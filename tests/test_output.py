@@ -137,3 +137,73 @@ def test_output_gadgets_tuple(x64, capsys):
     utils.output_gadgets(matched, 'tuple')
     out = capsys.readouterr().out
     assert '@ 0x1000]: ⟨mov, rdi, rax, {rdi}, {rax}⟩' in out
+
+
+# --- symbolic memory report is printed after each chain (always) ----------
+
+from rop3.symbolic import SymbolicMemoryAccess, AliasingWarning, SymbolicResult
+
+
+def _symbolic_result_with_deref_and_warning():
+    ''' A hand-built SymbolicResult (no Triton needed): one off-stack write and
+        read of 0x404000, with an overlap aliasing warning between them. '''
+    base = 0x7ffffff00000
+    w = SymbolicMemoryAccess(0x1000, 0x1005, 'write', 0x404000, 8, 0xaa, base)
+    r = SymbolicMemoryAccess(0x1000, 0x100b, 'read', 0x404000, 8, 0xbb, base)
+    warning = AliasingWarning(r, [w], 'overlap', 0)
+    return SymbolicResult(base=base, memory_accesses=[w, r],
+                          aliasing_warnings=[warning], reached=True)
+
+
+def test_output_ropchains_prints_memory_report_after_chain(x64, capsys):
+    ''' With a symbolic_report getter, the full memory report is printed to
+        stdout after the chain -- always, independent of verbosity. '''
+    chain = [make_gadget(b'\x58\xc3', 0x1000)]
+    result = _symbolic_result_with_deref_and_warning()
+    utils.output_ropchains([chain], 'text',
+                           symbolic_report=lambda: result)
+    out = capsys.readouterr().out
+    assert 'pop rax ; ret' in out
+    assert out.index('pop rax ; ret') < out.index('memory dereferences')
+    assert 'memory dereferences' in out
+    assert 'aliasing/clobber warnings' in out
+    assert '0x404000' in out
+
+
+def test_output_ropchains_json_embeds_symbolic(x64, capsys):
+    ''' JSON output with a symbolic getter wraps each chain with its report. '''
+    chain = [make_gadget(b'\x58\xc3', 0x1000)]
+    result = _symbolic_result_with_deref_and_warning()
+    utils.output_ropchains([chain], 'json', exhaustive=True,
+                           symbolic_report=lambda: result)
+    data = json.loads(capsys.readouterr().out)
+    assert len(data) == 1
+    assert 'chain' in data[0] and 'symbolic' in data[0]
+    assert data[0]['symbolic']['aliasing_warnings']
+
+
+def test_output_ropchains_json_shape_unchanged_without_symbolic(x64, capsys):
+    ''' Without a symbolic getter the JSON stays a bare list of chains. '''
+    chain = [make_gadget(b'\x58\xc3', 0x1000)]
+    utils.output_ropchains([chain], 'json', exhaustive=True)
+    data = json.loads(capsys.readouterr().out)
+    assert isinstance(data[0], list)   # a chain, not a {chain, symbolic} record
+
+
+def test_output_ropchains_reads_result_per_chain(x64, capsys):
+    ''' The getter is read once per chain (between pulls), so exhaustive output
+        pairs each chain with the result current at the moment it was produced. '''
+    seen = []
+    holder = {'result': None}
+
+    def gen():
+        for vaddr, reached in ((0x1000, True), (0x2000, False)):
+            holder['result'] = SymbolicResult(base=0x7ffffff00000, reached=reached)
+            yield [make_gadget(b'\xc3', vaddr)]
+
+    def getter():
+        seen.append(holder['result'].reached)
+        return holder['result']
+
+    utils.output_ropchains(gen(), 'text', exhaustive=True, symbolic_report=getter)
+    assert seen == [True, False]

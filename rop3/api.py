@@ -80,6 +80,7 @@ class Rop3:
         self._finder = GadFinder(depth, flags, cache=cache, cache_dir=cache_dir,
                                  jobs=jobs)
         self._gadgets = None
+        self._last_ropchain = None
 
     @classmethod
     def from_args(cls, args):
@@ -97,6 +98,7 @@ class Rop3:
                                  cache=args.cache, cache_dir=args.cache_dir,
                                  jobs=args.jobs)
         self._gadgets = None
+        self._last_ropchain = None
         return self
 
     @property
@@ -126,13 +128,28 @@ class Rop3:
             `operands` are positional: op1, op2, op3, ... '''
         return self._finder.find_op_from_gadgets(self.gadgets(), op, operands)
 
-    def ropchain(self, ropfile, legacy=False, symbolic=False):
+    def ropchain(self, ropfile, legacy=False, symbolic=False, alias_window=None):
         ''' Iterator over ROP chains satisfying the operations in `ropfile`.
             `symbolic` enables the optional Triton-based concolic validation
-            pass on each assembled chain (off by default). `binaries`/`base`/
-            etc. are passed through so a `raw(...)` step (see
-            RopChain._parse_raw_line) can run its direct literal scan. '''
-        return RopChain(self._finder).search_from_gadgets(
+            pass on each assembled chain (off by default); `alias_window` sets
+            the proximity (bytes) for its aliasing/clobber check. `binaries`/
+            `base`/etc. are passed through so a `raw(...)` step (see
+            RopChain._parse_raw_line) can run its direct literal scan.
+
+            The RopChain runner is retained on the instance so a caller can read
+            `last_symbolic_result` for the chain it just consumed (the output
+            layer uses this to print the memory report after each chain). '''
+        self._last_ropchain = RopChain(self._finder)
+        return self._last_ropchain.search_from_gadgets(
             self.gadgets(), ropfile, legacy=legacy, symbolic=symbolic,
             binaries=self.binaries, base=self.base, badchars=self.badchars,
-            badchar_bytes=self.badchar_bytes, arch=self.arch, raw=self.raw)
+            badchar_bytes=self.badchar_bytes, arch=self.arch, raw=self.raw,
+            alias_window=alias_window)
+
+    @property
+    def last_symbolic_result(self):
+        ''' The SymbolicResult of the most recently consumed --ropchain
+            solution, or None when symbolic validation was off / no chain has
+            been pulled yet. '''
+        return None if self._last_ropchain is None \
+            else self._last_ropchain.last_symbolic_result

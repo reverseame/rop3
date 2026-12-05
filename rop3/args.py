@@ -70,6 +70,10 @@ class ArgumentParser:
             help="validate each assembled --ropchain solution with a Triton-based concolic "
                  "emulation pass (requires Triton; skipped, never fatal, if it's absent). "
                  "Reports memory side effects, stack pivots, and reachability. Default: off")
+        self.argparser.add_argument('--alias-window', type=int, metavar='<n>', default=None,
+            help="proximity in bytes for the --symbolic aliasing/clobber check: a prior "
+                 "off-stack write within <n> bytes of a later read is flagged as a possible "
+                 "clobber. Only meaningful with --symbolic. Default: the architecture pointer size")
         self.argparser.add_argument('--interactive', action='store_true', default=False, help='scan the binary once and drop into an interactive prompt')
         self.argparser.add_argument('--jobs', type=int, metavar='<n>', default=1, help='number of worker processes for the gadget scan (default: 1)')
         self.argparser.add_argument('--cache', action='store_true', default=False, help='cache discovered gadgets on disk and reuse them on repeated runs over the same file and options')
@@ -192,6 +196,9 @@ class ArgumentParser:
 
         if args.jobs is not None and args.jobs < 1:
             debug.error(f'--jobs must be >= 1 (got {args.jobs})')
+
+        if args.alias_window is not None and args.alias_window < 0:
+            debug.error(f'--alias-window must be >= 0 (got {args.alias_window})')
 
         if args.ropchain:
             ropchain_filename = os.path.abspath(args.ropchain)

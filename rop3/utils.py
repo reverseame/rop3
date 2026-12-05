@@ -95,25 +95,50 @@ def output_gadgets(gadgets, fmt='text'):
         for gadget in gadgets:
             print(gadget)
 
-def output_ropchains(chains, fmt='text', exhaustive=False):
+def _iter_chains_with_symbolic(chains, exhaustive, symbolic_report):
+    ''' Lazily yield (chain, symbolic_result) pairs. The generator sets the
+        per-chain symbolic result as a side effect of being pulled, so the
+        result is read via `symbolic_report` *immediately after* each chain is
+        produced (before the next pull overwrites it). Honors the --exhaustive
+        laziness contract: without it, only the first chain is consumed. '''
+    get = symbolic_report if symbolic_report is not None else (lambda: None)
+    for idx, chain in enumerate(chains, 1):
+        yield chain, get()
+        if not exhaustive:
+            break
+
+
+def output_ropchains(chains, fmt='text', exhaustive=False, symbolic_report=None):
     ''' Emit ROP chains (each a list of gadgets) in the requested format.
         Without --exhaustive only the first chain is consumed, preserving the
         laziness of the search generator for every format (not just text/tuple):
         changing only the output format must not turn a first-solution query
-        into a full exhaustive search. '''
-    if not exhaustive:
-        first = next(iter(chains), None)
-        chains = [] if first is None else [first]
-    else:
-        chains = list(chains)
+        into a full exhaustive search.
+
+        `symbolic_report` is an optional zero-arg getter returning the
+        SymbolicResult for the chain just produced (--symbolic). When given, the
+        full memory report is printed after each chain (text/tuple) or embedded
+        per chain (json) -- always, independent of --verbose. '''
+    pairs = _iter_chains_with_symbolic(chains, exhaustive, symbolic_report)
 
     if fmt == 'json':
-        print(json.dumps([[g.to_dict() for g in chain] for chain in chains], indent=2))
+        records = []
+        for chain, result in pairs:
+            record = {'chain': [g.to_dict() for g in chain]}
+            if result is not None:
+                record['symbolic'] = result.to_dict()
+            records.append(record)
+        # Preserve the historical shape (a bare list of chains) when symbolic
+        # reporting is off, so existing JSON consumers are unaffected.
+        if symbolic_report is None:
+            print(json.dumps([r['chain'] for r in records], indent=2))
+        else:
+            print(json.dumps(records, indent=2))
     elif fmt == 'csv':
         writer = csv.DictWriter(sys.stdout, fieldnames=['chain'] + _CSV_COLUMNS,
                                 extrasaction='ignore')
         writer.writeheader()
-        for idx, chain in enumerate(chains, 1):
+        for idx, (chain, _result) in enumerate(pairs, 1):
             for gadget in chain:
                 record = _csv_record(gadget)
                 record['chain'] = idx
@@ -121,8 +146,12 @@ def output_ropchains(chains, fmt='text', exhaustive=False):
     else:  # 'text' or 'tuple'
         # Non-exhaustive prints the single chain without a "Ropchain N" header,
         # as before; exhaustive numbers each one.
-        for idx, chain in enumerate(chains, 1):
+        for idx, (chain, result) in enumerate(pairs, 1):
             print_ropchain(chain, idx if exhaustive else None, fmt=fmt)
+            if result is not None:
+                for line in result.report_lines():
+                    print(line)
+                print()
 
 def binary_info_lines(info):
     ''' Render a Binary.describe() dict as a list of human-readable lines for

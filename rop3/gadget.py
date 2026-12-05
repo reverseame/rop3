@@ -52,6 +52,13 @@ class Gadget:
     # operation body.
     frame: tuple = None
     side_regs: set[str] = field(init=False, default_factory=set)
+    # Whether the operation this gadget realizes stores to memory by design
+    # (a store op such as `st`, whose recipe has a memory-destination operand).
+    # Such a store is the chain's *intended* effect, so the symbolic validator
+    # does not count it as an unexpected memory side effect. Set by
+    # operation._annotate from OperationDef.writes_memory; default False (an
+    # unmatched or non-store gadget).
+    intends_memory_write: bool = field(init=False, default=False)
     # Concrete registers bound to the operation's two operand slots.
     slot_op1: str = field(init=False, default=None)
     slot_op2: str = field(init=False, default=None)

@@ -190,6 +190,7 @@ def _annotate(defn: OperationDef, bindings: dict, gadget: Gadget, binds: dict) -
     # operands it writes / reads); the two solver slots are just op1 and op2.
     matched.dst = {r for r in map(as_register, defn.dst_roles) if r}
     matched.src = {r for r in map(as_register, defn.src_roles) if r}
+    matched.intends_memory_write = defn.writes_memory
     matched.slot_op1 = as_register('op1')
     matched.slot_op2 = as_register('op2')
     matched.disp_op1 = _as_operand(bindings, 'op1', binds)
@@ -403,6 +404,26 @@ class OperationDef:
 
     def add(self, realization):
         self.realizations.append(realization)
+
+    @property
+    def writes_memory(self) -> bool:
+        ''' Whether this operation stores to memory by construction: one of its
+            single-gadget realizations has a memory-destination operand -- a
+            `[X]` whose base X is a destination role (`st`: `mov [op1], op2`,
+            op1 in dst_roles). Such a store is the operation's intended effect,
+            so the symbolic validator reports it apart from unexpected side
+            effects (see symbolic.SymbolicMemoryAccess.is_intended_write). A
+            load's memory *source* (`ld`: `mov op1, [op2]`) is a read, not a
+            write, and does not qualify. '''
+        for real in self.realizations:
+            for link in real.links:
+                if not isinstance(link, Set):
+                    continue
+                for insn in link.items:
+                    for operand in insn.operands:
+                        if operand.is_mem() and operand.reg in self.dst_roles:
+                            return True
+        return False
 
     def mark_unavailable(self, reason=None):
         ''' Flag this operation as not realizable on the current architecture. '''

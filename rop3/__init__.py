@@ -60,8 +60,12 @@ def main():
 
                 if args.ropchain:
                     result = rop.ropchain(args.ropchain, legacy=args.legacy_ropchain,
-                                          symbolic=args.symbolic)
-                    utils.output_ropchains(result, out_fmt, exhaustive=args.exhaustive)
+                                          symbolic=args.symbolic,
+                                          alias_window=args.alias_window)
+                    symbolic_report = ((lambda: rop.last_symbolic_result)
+                                       if args.symbolic else None)
+                    utils.output_ropchains(result, out_fmt, exhaustive=args.exhaustive,
+                                           symbolic_report=symbolic_report)
                 elif args.op:
                     result = rop.find_op(args.op, operands=args.operands)
                     if result and isinstance(result[0], list):
