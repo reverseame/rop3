@@ -1,3 +1,6 @@
+; execve("/bin//sh", NULL, NULL) via a direct syscall -> execve is syscall #11
+; on i386. Linux x86 syscall convention: nr=eax, args=ebx, ecx, edx; int 0x80.
+
 ; '//bin/sh' setup
 lc(REG1)
 lc(REG2)
