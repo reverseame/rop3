@@ -26,7 +26,7 @@ import rop3.utils as utils
 from rop3.arch import arch_singleton
 
 from .gadget import Gadget, heuristic_basic_count
-from .operation import OperationDef, is_immediate
+from .operation import OperationDef, is_immediate, is_abstract_name
 
 from .symbolic import SymbolicAnalyzer
 
@@ -148,7 +148,8 @@ class RopChain:
         self._check_free_usage(ropchain)
         if legacy:
             ropchain = self._rewrite_legacy_frees(ropchain)
-        self._resolve_raw_gadgets(ropchain, binaries, base, badchars, badchar_bytes, arch, raw)
+        self._resolve_raw_gadgets(ropchain, binaries, base, badchars,
+                                  badchar_bytes, arch, raw, gadgets=gadgets)
         realizations = self.gadfinder.classify_ropchain(gadgets, ropchain, legacy=legacy)
         found = False
         for bundle, free_events in realizations:
@@ -606,16 +607,26 @@ class RopChain:
                     pending_free.discard(key)
 
     def _resolve_raw_gadgets(self, steps: list[dict], binaries, base,
-                             badchars, badchar_bytes, arch, raw=False) -> None:
+                             badchars, badchar_bytes, arch, raw=False,
+                             gadgets=None) -> None:
         ''' For every `raw(...)` step (the only producer of an inline `defn`),
-            fill in defn.literal_gadgets via GadFinder.find_raw_gadgets when
-            `binaries` is available -- the direct scan that finds the verbatim
-            instruction sequence in the target regardless of whether it ends on
-            a control-flow terminator. A step whose literal_gadgets were already
-            resolved for the *same* scan parameters (e.g. `search` was called
-            more than once with the same parsed steps and the same binaries) is
-            not rescanned; a change in binaries/base/arch/bad-bytes rescans so no
-            stale candidate from a previous invocation leaks through. '''
+            fill in defn.literal_gadgets -- the step-scoped candidates added to
+            the pool in GadFinder._match_primitives -- when `binaries` is
+            available. A step whose literal_gadgets were already resolved for the
+            *same* scan parameters (e.g. `search` was called more than once with
+            the same parsed steps and the same binaries) is not rescanned; a
+            change in binaries/base/arch/bad-bytes rescans so no stale candidate
+            from a previous invocation leaks through.
+
+            Efficiency: when the already-scanned pool `gadgets` itself realizes
+            the pattern (a terminator-ending gadget the normal scan emitted, the
+            common case -- including abstract-register raw gadgets like
+            `pop REG1 ; ret`), the direct whole-binary scan is pure redundancy,
+            so it is skipped and the pool match in _match_primitives covers it.
+            The scan (GadFinder.find_raw_gadgets) runs only for sequences the
+            normal scan cannot produce: no ret/branch terminator (a bare
+            `syscall`), or ones its filters drop (complex memory, segment
+            override, non-deterministic branch). '''
         if not binaries:
             return
         # Everything find_raw_gadgets' result depends on, made hashable.
@@ -629,9 +640,13 @@ class RopChain:
             if defn is None:
                 continue
             if defn.literal_gadgets is None or defn.literal_gadgets_key != key:
-                defn.literal_gadgets = self.gadfinder.find_raw_gadgets(
-                    binaries, defn, base=base, badchars=badchars,
-                    badchar_bytes=badchar_bytes, arch=arch, raw=raw)
+                if gadgets and self.gadfinder.match_operation(
+                        gadgets, defn, [None, None]):
+                    defn.literal_gadgets = []
+                else:
+                    defn.literal_gadgets = self.gadfinder.find_raw_gadgets(
+                        binaries, defn, base=base, badchars=badchars,
+                        badchar_bytes=badchar_bytes, arch=arch, raw=raw)
                 defn.literal_gadgets_key = key
 
     def _rewrite_legacy_frees(self, steps: list[dict]) -> list[dict]:
@@ -728,22 +743,92 @@ class RopChain:
         The step is otherwise identical to a ROPLang step, so the
         classifier/assembler consume it unchanged; the only difference is that
         its definition is built here instead of resolved from the operation
-        catalog. The gadget is matched exactly as written, hence architecture
-        specific (no multi-architecture realizations).
+        catalog. The gadget is matched architecture specifically (no
+        multi-architecture realizations).
+
+        **Abstract registers.** An operand written as a generic slot (REGn, or
+        a TMP_REG scratch, or an opN placeholder) makes the raw gadget a
+        full-fledged, solver-aware gadget rather than a verbatim one: each
+        distinct slot becomes a positional operand (op1, op2, ... in
+        first-appearance order), renamed throughout the instruction pattern and
+        the dst/src roles exactly like a catalog operation. The ordinary
+        operation matcher (operation.match_gadgets) then binds and annotates it
+        against the scanned gadgets, and the chain solver resolves and unifies
+        the slot with the same name used elsewhere in the chain -- so
+        `raw([pop, pop, ret], [(REG1), (REG2)], [REG1, REG2], [])` matches any
+        `pop X ; pop Y ; ret` and lets the solver pick X/Y. A gadget with no
+        abstract slot is matched exactly as written (operands=0), unchanged.
 
         A raw gadget carries no ret/branch terminator requirement: its
-        candidates come from GadFinder.find_raw_gadgets, a direct scan
-        independent of the normal backward gadget-finder machinery (see
-        RopChain.search / _resolve_raw_gadgets), so a bare non-returning tail
-        such as `syscall`/`svc 0`/`ecall` is expressible. If you want a
-        terminator, include it among the mnemonics (`pop rdi ; ret`).
+        candidates come from the scanned gadget pool and, for sequences the
+        normal backward scan cannot produce (no ret/branch terminator, e.g. a
+        bare `syscall`/`svc 0`/`ecall`, or ones its filters drop), from
+        GadFinder.find_raw_gadgets' direct scan (see RopChain.search /
+        _resolve_raw_gadgets). If you want a terminator, include it among the
+        mnemonics (`pop rdi ; ret`).
         '''
         instructions, name, dst, src = self._parse_explicit_gadget_fields(line)
 
-        defn = OperationDef(name, operands=0, dst_roles=dst, src_roles=src)
-        defn.add_realization([{'gadget': instructions}])
+        slots = self._raw_abstract_slots(instructions)
+        if not slots:
+            # Verbatim gadget: no abstract registers, matched byte-for-byte.
+            defn = OperationDef(name, operands=0, dst_roles=dst, src_roles=src)
+            defn.add_realization([{'gadget': instructions}])
+            return {'data': line.strip(), 'op': name, 'operands': [], 'defn': defn}
 
-        return {'data': line.strip(), 'op': name, 'operands': [], 'defn': defn}
+        # Abstract gadget: map each slot to a positional operand opN and rename
+        # it in the instruction pattern and the dst/src roles, so the existing
+        # operation matcher / chain solver treat it like any ROPLang operand.
+        rename = {slot: f'op{i + 1}' for i, slot in enumerate(slots)}
+        pattern = [{'mnemonic': ins['mnemonic'],
+                    'operands': [self._rename_raw_operand(op, rename)
+                                 for op in ins['operands']]}
+                   for ins in instructions]
+        dst_roles = [rename.get(r, r) for r in dst]
+        src_roles = [rename.get(r, r) for r in src]
+        defn = OperationDef(name, operands=len(slots),
+                            dst_roles=dst_roles, src_roles=src_roles)
+        defn.add_realization([{'gadget': pattern}])
+
+        # The step's operand values are the original slot names, in op1, op2,
+        # ... order, so bind_step binds opN -> REGn and the solver unifies REGn
+        # with its uses elsewhere in the chain.
+        return {'data': line.strip(), 'op': name,
+                'operands': list(slots), 'defn': defn}
+
+    @staticmethod
+    def _raw_operand_reg(token: str) -> str:
+        ''' The bare register token of a raw-gadget operand: the inner name of a
+            memory operand ([rdi] -> rdi), otherwise the token itself. '''
+        token = token.strip()
+        if token.startswith('[') and token.endswith(']'):
+            return token[1:-1].strip()
+        return token
+
+    @staticmethod
+    def _raw_abstract_slots(instructions: list[dict]) -> list[str]:
+        ''' The distinct abstract register slots (REGn / opN / TMP_REG) used in
+            the instruction operands, in first-appearance order -- the operands
+            the chain solver resolves for this gadget (op1, op2, ...
+            positionally). Empty for a verbatim gadget. '''
+        slots: list[str] = []
+        for ins in instructions:
+            for op in ins['operands']:
+                reg = RopChain._raw_operand_reg(op)
+                if is_abstract_name(reg) and reg not in slots:
+                    slots.append(reg)
+        return slots
+
+    @staticmethod
+    def _rename_raw_operand(token: str, rename: dict) -> str:
+        ''' Rewrite an operand token's register to its positional opN slot,
+            preserving a memory operand's brackets ([REG1] -> [op1]). A token
+            with no abstract register (concrete reg or immediate) is unchanged. '''
+        token = token.strip()
+        if token.startswith('[') and token.endswith(']'):
+            inner = token[1:-1].strip()
+            return f'[{rename.get(inner, inner)}]'
+        return rename.get(token, token)
 
     @staticmethod
     def _raw_body(line: str) -> str:

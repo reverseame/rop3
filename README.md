@@ -168,6 +168,7 @@ lc(rsi)
 raw([pop, ret], [rdi], [rdi], [])              ; pop rdi ; ret
 raw([mov, ret], [[rdi], rax], [rdi], [rax])    ; mov [rdi], rax ; ret   (store)
 raw([syscall], [], [], [rax, rdi])             ; syscall
+raw([pop, ret], [REG1], [REG1], [])            ; pop <any reg> ; ret    (abstract)
 ```
 
 A raw gadget lists its instruction mnemonics, their operands, and the concrete registers it writes (`dst`) and reads (`src`) — the last two feed the assembler's side-effect tracking, so a raw gadget composes with the rest of the chain like any operation. It is matched verbatim (a memory operand is written `[reg]`), so raw gadgets are architecture specific and are not translated across architectures. A raw gadget carries **no** ret/branch terminator requirement: it is matched wherever the exact instruction sequence appears in the binary, whether or not it ends in a control-flow transfer — so a chain-ending `syscall`/`svc 0`/`ecall` with nothing reachable after it is expressible (and may sit anywhere in the chain). Include a terminator among the mnemonics if you want one (`raw([pop, ret], [rdi], [rdi], [])`). A raw gadget is located by assembling the pattern (with [Keystone](https://www.keystone-engine.org/), an optional dependency) and searching the binary for those exact bytes, taking the first match — so it finds the assembled encoding of the sequence; a semantically equivalent but differently encoded copy is not matched. When Keystone is unavailable (not installed, or no backend for the architecture such as RISC-V), rop3 falls back to disassembling to locate the pattern, so raw gadgets still work everywhere. By default every operand belongs to the first instruction; to spread operands over several instructions, wrap each instruction's operands in parentheses:
@@ -175,6 +176,8 @@ A raw gadget lists its instruction mnemonics, their operands, and the concrete r
 ```
 raw([pop, pop, ret], [(rdi), (rsi)], [rdi, rsi], [])   ; pop rdi ; pop rsi ; ret
 ```
+
+A raw gadget's operands need not be concrete registers: a generic register-slot name (`REGn`) used in the operands makes it a full-fledged, solver-aware gadget rather than a verbatim one. Each distinct slot becomes a positional operand that the chain solver resolves — and unifies with the same `REGn` used elsewhere in the chain, exactly as for a catalog operation. So `raw([pop, pop, ret], [(REG1), (REG2)], [REG1, REG2], [])` matches *any* `pop X ; pop Y ; ret` and lets the solver pick `X`/`Y`, and a slot a raw gadget loads can be consumed by a later `mov(rdi, REG1)` (or another raw step). Abstract raw gadgets whose sequence ends in a terminator are served straight from the ordinary gadget scan — no extra pass — while the direct assemble-and-search path above is used only for sequences the normal scan cannot produce (no terminator, or ones its filters drop), where every distinct register realization is enumerated so the solver can choose among them.
 
 A generic register-slot name (`REGn`) is normally one identity for the whole file: every occurrence, anywhere, is forced to the same concrete register. `free(NAME)` releases that identity from that point on, so a later reuse of the same literal name (a common idiom when copy-pasting a block, e.g. `lc(REG1); lc(REG2); st(REG2, REG1)` twice) is resolved independently instead of being coupled to the earlier block:
 

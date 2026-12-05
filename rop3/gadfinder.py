@@ -555,6 +555,16 @@ class GadFinder:
         (Set.iter_matches never anchors on a framing instruction, and for a
         1-instruction pattern the anchor and the last position are the same).
 
+        **Abstract vs verbatim.** A verbatim pattern (no abstract operand,
+        `defn.operands == 0`) returns only the **first appearance** per binary:
+        its copies are interchangeable, and stopping at the first keeps the
+        fast byte-regex path fast. An abstract pattern (operand placeholders
+        opN, `defn.operands > 0`) never assembles -- so only the Capstone scan
+        applies -- and its concrete register realizations are *not*
+        interchangeable (`pop rax` and `pop rbx` are different gadgets the
+        solver must choose among), so every **distinct** realization is kept
+        (deduplicated by decoded instruction text, first address per signature).
+
         Out of scope for now: the on-disk gadget cache and `--jobs`
         parallelism -- this only runs when a chain file actually contains a
         `raw(...)` step.
@@ -563,6 +573,10 @@ class GadFinder:
         pattern_len = len(pattern.items)
         asm_text = '\n'.join(str(item) for item in pattern.items)
         bases = normalize_bases(filenames, base)
+        # An abstract pattern cannot assemble (operand placeholders) and its
+        # register realizations are distinct gadgets; a verbatim one keeps the
+        # first-appearance fast path.
+        abstract = defn.operands > 0
 
         ret: list[Gadget] = []
         for filename, file_base in zip(filenames, bases):
@@ -575,7 +589,7 @@ class GadFinder:
                 return (self._is_valid_address(vaddr, badchars, arch_obj.address_size)
                         and self._is_valid_bytes(cand_bytes, badchar_bytes))
 
-            needle = search.assemble(asm_text, arch_obj)
+            needle = None if abstract else search.assemble(asm_text, arch_obj)
 
             def fast_candidates(opcodes, vaddr):
                 return search.raw_byte_scan(
@@ -589,31 +603,50 @@ class GadFinder:
                 return scan(opcodes, vaddr, arch_obj.alignment, md.disasm,
                             pattern_len, accept_candidate=accept_candidate)
 
-            def first_match(candidates):
-                ''' First section offset whose window decodes to the pattern. '''
+            def make_gadget(vaddr, decodes, cand_bytes):
+                return Gadget(
+                    filename=binary.filename, arch=arch_obj.arch,
+                    mode=arch_obj.mode, vaddr=vaddr, decodes=decodes,
+                    bytes=cand_bytes, frame=(False,) * pattern_len)
+
+            def collect(candidates, distinct):
+                ''' Matching candidates from the section scan. Verbatim
+                    (`distinct` False): the first appearance only. Abstract
+                    (`distinct` True): every distinct instruction realization,
+                    first address per (mnemonic, operands) signature. '''
+                out: list[Gadget] = []
+                seen: set = set()
                 for section in binary.get_exec_sections():
                     opcodes, vaddr = section['opcodes'], section['vaddr']
                     for cand_vaddr, cand_bytes, decodes in candidates(opcodes, vaddr):
                         if pattern.matches_exactly(decodes) is None:
                             continue
-                        return Gadget(
-                            filename=binary.filename, arch=arch_obj.arch,
-                            mode=arch_obj.mode, vaddr=cand_vaddr, decodes=decodes,
-                            bytes=cand_bytes, frame=(False,) * pattern_len)
-                return None
+                        if not distinct:
+                            return [make_gadget(cand_vaddr, decodes, cand_bytes)]
+                        sig = tuple((d.mnemonic, d.op_str) for d in decodes)
+                        if sig in seen:
+                            continue
+                        seen.add(sig)
+                        out.append(make_gadget(cand_vaddr, decodes, cand_bytes))
+                return out
 
-            # Fast path first; fall back to the Capstone scan not only when
-            # Keystone could not assemble (needle is None) but also when the
-            # assembled needle is simply absent -- the binary may hold an
-            # equivalent-but-different encoding of the same instruction
-            # (e.g. `add rax, rbx` as 48 03 c3 vs Keystone's 48 01 d8), which
-            # only the disassembly-based scan can match. So the fast path never
-            # turns a real hit into a miss.
-            found = first_match(fast_candidates) if needle is not None else None
-            if found is None:
-                found = first_match(slow_candidates)
-            if found is not None:
-                ret.append(found)
+            if abstract:
+                # No assembled needle exists; enumerate distinct realizations
+                # directly with the Capstone scan.
+                ret.extend(collect(slow_candidates, distinct=True))
+                continue
+
+            # Verbatim: fast byte-regex path first; fall back to the Capstone
+            # scan not only when Keystone could not assemble (needle is None)
+            # but also when the assembled needle is simply absent -- the binary
+            # may hold an equivalent-but-different encoding of the same
+            # instruction (e.g. `add rax, rbx` as 48 03 c3 vs Keystone's
+            # 48 01 d8), which only the disassembly-based scan can match. So the
+            # fast path never turns a real hit into a miss.
+            found = collect(fast_candidates, distinct=False) if needle is not None else []
+            if not found:
+                found = collect(slow_candidates, distinct=False)
+            ret.extend(found)
         return ret
 
     def _scan_sections(self, binary, badchars, badchar_bytes):

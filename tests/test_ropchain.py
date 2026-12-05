@@ -969,6 +969,174 @@ def test_parse_raw_gadget_malformed_raises(x64, line, reason):
     assert reason in str(exc.value)
 
 
+# --- raw gadgets with abstract registers -----------------------------------
+
+def test_parse_raw_gadget_abstract_positional_operands(x64, tmp_path):
+    ''' An abstract slot (REGn) in a raw gadget becomes a positional operand:
+        opN in the pattern and dst/src roles, the slot name kept as the step's
+        operand value so the solver unifies it across the chain. '''
+    ropfile = tmp_path / 'chain.txt'
+    ropfile.write_text('raw([pop, ret], [REG1], [REG1], [])\n')
+    step = RopChain(GadFinder())._parse_ropfile(str(ropfile))[0]
+    defn = step['defn']
+    assert defn.operands == 1
+    assert step['operands'] == ['REG1']
+    assert defn.dst_roles == ['op1'] and defn.src_roles == []
+    insns = [str(i) for i in defn.realizations[0].links[0].items]
+    assert insns == ['pop op1', 'ret ']
+
+
+def test_search_raw_gadget_abstract_matches_any_register(x64):
+    ''' An abstract raw gadget matches whatever register fills the slot. '''
+    gadgets = [
+        make_gadget(b'\x5f\xc3', 0x1000),   # pop rdi ; ret
+        make_gadget(b'\x58\xc3', 0x1010),   # pop rax ; ret
+    ]
+    rc = RopChain(GadFinder())
+    chain = [rc._parse_raw_line('raw([pop, ret], [REG1], [REG1], [])')]
+    results = list(rc.search(gadgets, chain, symbolic=False))
+    assert results
+    assert results[0][0].text_repr in ('pop rdi ; ret', 'pop rax ; ret')
+
+
+def test_search_raw_gadget_abstract_two_slots_sets_side_effects(x64):
+    ''' Two abstract slots map to op1/op2; both resolved registers populate the
+        gadget's dst set for clobber tracking. '''
+    gadgets = [make_gadget(b'\x5f\x5e\xc3', 0x3000)]   # pop rdi ; pop rsi ; ret
+    rc = RopChain(GadFinder())
+    chain = [rc._parse_raw_line(
+        'raw([pop, pop, ret], [(REG1), (REG2)], [REG1, REG2], [])')]
+    results = list(rc.search(gadgets, chain, symbolic=False))
+    assert results
+    g = results[0][0]
+    assert g.text_repr == 'pop rdi ; pop rsi ; ret'
+    assert g.dst == {'rdi', 'rsi'}
+
+
+def test_search_raw_gadget_abstract_unifies_with_roplang_op(x64):
+    ''' A raw gadget's abstract slot unifies with the same slot used by a
+        following ROPLang operation: REG1 is forced to rax because only
+        `mov rdi, rax` exists, so the pop that loads REG1 must load rax. '''
+    gadgets = [
+        make_gadget(b'\x58\xc3', 0x1000),          # pop rax ; ret
+        make_gadget(b'\x5b\xc3', 0x1010),          # pop rbx ; ret
+        make_gadget(b'\x48\x89\xc7\xc3', 0x1020),  # mov rdi, rax ; ret
+    ]
+    rc = RopChain(GadFinder())
+    chain = [
+        rc._parse_raw_line('raw([pop, ret], [REG1], [REG1], [])'),
+        _op('mov', dst='rdi', src='REG1'),
+    ]
+    results = list(rc.search(gadgets, chain, symbolic=False))
+    assert results
+    assert [g.text_repr for g in results[0]] == ['pop rax ; ret', 'mov rdi, rax ; ret']
+
+
+def test_search_raw_gadget_abstract_unifies_across_two_raw_steps(x64):
+    ''' Two raw steps sharing REG1 must pick the same register. Only rax has
+        both a `pop` and a `mov rdi, rax`, so REG1 resolves to rax. '''
+    gadgets = [
+        make_gadget(b'\x58\xc3', 0x1000),          # pop rax ; ret
+        make_gadget(b'\x5b\xc3', 0x1010),          # pop rbx ; ret
+        make_gadget(b'\x48\x89\xc7\xc3', 0x1020),  # mov rdi, rax ; ret
+    ]
+    rc = RopChain(GadFinder())
+    chain = [
+        rc._parse_raw_line('raw([pop, ret], [REG1], [REG1], [])'),
+        rc._parse_raw_line('raw([mov, ret], [rdi, REG1], [rdi], [REG1])'),
+    ]
+    results = list(rc.search(gadgets, chain, symbolic=False))
+    assert results
+    assert [g.text_repr for g in results[0]] == ['pop rax ; ret', 'mov rdi, rax ; ret']
+
+
+def test_search_raw_gadget_abstract_memory_store(x64):
+    ''' An abstract memory-store raw gadget resolves its base/value slots and is
+        flagged as an intended memory write. '''
+    gadgets = [make_gadget(b'\x48\x89\x07\xc3', 0x2000)]   # mov [rdi], rax ; ret
+    rc = RopChain(GadFinder())
+    chain = [rc._parse_raw_line('raw([mov, ret], [[REG1], REG2], [REG1], [REG2])')]
+    results = list(rc.search(gadgets, chain, symbolic=False))
+    assert results
+    m = results[0][0]
+    assert m.text_repr == 'mov qword ptr [rdi], rax ; ret'
+    assert m.dst == {'rdi'} and m.src == {'rax'}
+    assert m.intends_memory_write is True
+
+
+def test_raw_abstract_terminator_gate_skips_scan(x64, tmp_path):
+    ''' When the scanned pool already realizes a terminator-ending abstract raw
+        gadget, _resolve_raw_gadgets skips the direct whole-binary scan (sets
+        literal_gadgets to the empty list) and lets _match_primitives match
+        against the pool. '''
+    raw_bin = tmp_path / 'dump.bin'
+    raw_bin.write_bytes(b'\x5f\xc3')   # pop rdi ; ret
+    rc = RopChain(GadFinder())
+    steps = [rc._parse_raw_line('raw([pop, ret], [REG1], [REG1], [])')]
+    pool = [make_gadget(b'\x5f\xc3', 0x1000)]   # pop rdi ; ret, matches the pattern
+    rc._resolve_raw_gadgets(steps, [str(raw_bin)], None, None, None, 'x86_64',
+                            raw=True, gadgets=pool)
+    assert steps[0]['defn'].literal_gadgets == []
+
+
+def test_raw_abstract_nonterminator_gate_scans(x64, tmp_path):
+    ''' When the pool does not realize the pattern (here a non-terminator
+        sequence the normal scan never emits), _resolve_raw_gadgets falls back
+        to the direct scan, which enumerates it. '''
+    raw_bin = tmp_path / 'dump.bin'
+    raw_bin.write_bytes(b'\x58\x0f\x05')   # pop rax ; syscall
+    rc = RopChain(GadFinder())
+    steps = [rc._parse_raw_line('raw([pop, syscall], [(REG1), ()], [REG1], [])')]
+    pool = [make_gadget(b'\x58\xc3', 0x1000)]   # pop rax ; ret -- not the pattern
+    rc._resolve_raw_gadgets(steps, [str(raw_bin)], None, None, None, 'x86_64',
+                            raw=True, gadgets=pool)
+    assert [g.text_repr for g in steps[0]['defn'].literal_gadgets] == ['pop rax ; syscall']
+
+
+def test_find_raw_gadgets_abstract_enumerates_distinct(tmp_path):
+    ''' For an abstract pattern the direct scan keeps every distinct register
+        realization (not just the first appearance), since the solver must be
+        able to choose among them. '''
+    text = b'\x58\x0f\x05\x5b\x0f\x05'   # pop rax ; syscall  |  pop rbx ; syscall
+    path = tmp_path / 'a.elf'
+    path.write_bytes(build_minimal_elf(64, EM_X86_64, text, 0x1000, ET_DYN))
+    finder = GadFinder()
+    defn = RopChain(finder)._parse_raw_line(
+        'raw([pop, syscall], [(REG1), ()], [REG1], [])')['defn']
+    found = finder.find_raw_gadgets([str(path)], defn)
+    assert {g.text_repr for g in found} == {'pop rax ; syscall', 'pop rbx ; syscall'}
+
+
+def test_find_raw_gadgets_abstract_enumerates_distinct_aligned(tmp_path):
+    ''' Distinct-realization enumeration also works on a fixed-width ISA
+        (AArch64), via the aligned Capstone scan. '''
+    text = b'\xe0\x03\x01\xaa\xe0\x03\x02\xaa'   # mov x0, x1  |  mov x0, x2
+    path = tmp_path / 'a.elf'
+    path.write_bytes(build_minimal_elf(64, EM_AARCH64, text, 0x1000, ET_DYN))
+    finder = GadFinder()
+    defn = RopChain(finder)._parse_raw_line(
+        'raw([mov], [(x0, REG1)], [x0], [REG1])')['defn']
+    found = finder.find_raw_gadgets([str(path)], defn)
+    assert {g.text_repr for g in found} == {'mov x0, x1', 'mov x0, x2'}
+
+
+def test_abstract_raw_gadget_end_to_end(tmp_path):
+    ''' End-to-end through Rop3: an abstract raw gadget resolves against the
+        scanned pool (the pop gadgets end in ret, so the normal scan produced
+        them and the direct scan is skipped). '''
+    from rop3 import Rop3
+    path = tmp_path / 'a.elf'
+    # pop rdi ; ret  ;  pop rsi ; ret
+    path.write_bytes(build_minimal_elf(64, EM_X86_64, b'\x5f\xc3\x5e\xc3', 0x1000, ET_DYN))
+    r3 = Rop3(str(path))
+    ropfile = tmp_path / 'chain.txt'
+    ropfile.write_text('raw([pop, ret], [REG1], [REG1], [])\n')
+    results = list(r3.ropchain(str(ropfile)))
+    assert results
+    assert all(g.text_repr in ('pop rdi ; ret', 'pop rsi ; ret')
+               for r in results for g in r)
+
+
 # --- raw gadgets with no terminator requirement ----------------------------
 
 def test_parse_raw_gadget_bare_syscall(x64, tmp_path):
