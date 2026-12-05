@@ -308,6 +308,40 @@ def test_render_negative_constant_masked(capsys):
     assert "p += pack('<Q', 0xffffffffffffffff)" in out
 
 
+class _FakeSymbolic:
+    def report_lines(self):
+        return ['concolic emulation (stack base 0x7fff0000):',
+                '  final gadget reached: yes']
+
+
+def test_render_payload_with_symbolic_report(capsys):
+    payload = {
+        'supported': True, 'word': 8, 'endianness': 'little',
+        'words': [{'value': 0x401234, 'role': 'gadget', 'comment': 'pop rdi ; ret'},
+                  {'value': 0x1234, 'role': 'value', 'comment': 'rdi = 0x1234'}],
+    }
+    utils.output_payload(iter([object()]), lambda: payload,
+                         symbolic_report=lambda: _FakeSymbolic())
+    out = capsys.readouterr().out
+    assert '# --- symbolic validation (--symbolic) ---' in out
+    assert '# concolic emulation (stack base 0x7fff0000):' in out
+    assert 'final gadget reached: yes' in out
+    # The symbolic report is commented, so the combined output stays valid Python.
+    env = {}
+    exec(out, env)
+    assert len(env['p']) == 16
+
+
+def test_render_payload_without_symbolic_report_has_no_marker(capsys):
+    payload = {
+        'supported': True, 'word': 8, 'endianness': 'little',
+        'words': [{'value': 0x401234, 'role': 'gadget', 'comment': 'pop rdi ; ret'}],
+    }
+    utils.output_payload(iter([object()]), lambda: payload)
+    out = capsys.readouterr().out
+    assert 'symbolic validation' not in out
+
+
 def test_pack_fmt():
     assert utils.pack_fmt(8, 'little') == '<Q'
     assert utils.pack_fmt(4, 'little') == '<I'

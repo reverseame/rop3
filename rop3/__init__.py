@@ -63,12 +63,13 @@ def main():
                                           symbolic=args.symbolic,
                                           alias_window=args.alias_window,
                                           output_payload=args.output_payload)
+                    symbolic_report = ((lambda: rop.last_symbolic_result)
+                                       if args.symbolic else None)
                     if args.output_payload:
                         utils.output_payload(result, lambda: rop.last_payload,
-                                             exhaustive=args.exhaustive)
+                                             exhaustive=args.exhaustive,
+                                             symbolic_report=symbolic_report)
                     else:
-                        symbolic_report = ((lambda: rop.last_symbolic_result)
-                                           if args.symbolic else None)
                         utils.output_ropchains(result, out_fmt, exhaustive=args.exhaustive,
                                                symbolic_report=symbolic_report)
                 elif args.op:

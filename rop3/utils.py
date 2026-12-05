@@ -214,7 +214,7 @@ def pack_fmt(size=8, endianness='little'):
     prefix = '>' if endianness == 'big' else '<'
     return prefix + code
 
-def output_payload(chains, payload_report, exhaustive=False):
+def output_payload(chains, payload_report, exhaustive=False, symbolic_report=None):
     ''' Emit an assembled ROP chain as a ropper-style Python `struct` payload
         (--output-payload): a runnable script of `pack(...)` lines with the exact
         stack frame -- gadget addresses, the constants `lc` loads, and correctly
@@ -223,11 +223,21 @@ def output_payload(chains, payload_report, exhaustive=False):
         `payload_report` is a zero-arg getter returning the payload layout
         (RopChain.last_payload) for the chain just produced; it is read
         immediately after each chain is pulled, mirroring the --symbolic report
-        contract. Honors the --exhaustive laziness contract: without it, only the
-        first chain is consumed (a payload is a single concrete artifact). '''
+        contract. `symbolic_report` is the same kind of getter for the
+        SymbolicResult (--symbolic): when given, its memory report is appended
+        after each payload as `#` comment lines, so the output stays valid Python
+        while still surfacing the concolic validation. Honors the --exhaustive
+        laziness contract: without it, only the first chain is consumed (a
+        payload is a single concrete artifact). '''
     for idx, chain in enumerate(chains, 1):
         payload = payload_report()
+        result = symbolic_report() if symbolic_report is not None else None
         _print_payload(payload, idx if exhaustive else None)
+        if result is not None:
+            print('# --- symbolic validation (--symbolic) ---')
+            for line in result.report_lines():
+                print(f'# {line}')
+            print()
         if not exhaustive:
             break
 
