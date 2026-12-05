@@ -53,6 +53,7 @@ class ArgumentParser:
         self.argparser.add_argument('--symbols', action='store_true', default=False, help='annotate gadgets with the nearest symbol (when the binary is not stripped)')
         self.argparser.add_argument('--output', choices=['text', 'json', 'csv'], default='text', help='output format (default: text)')
         self.argparser.add_argument('--tuple', action='store_true', default=False, help='print each gadget as the tuple <op_name, op1[, op2], written registers, read registers> (text output only; cannot be combined with --output json/csv)')
+        self.argparser.add_argument('--output-payload', action='store_true', default=False, help="emit the assembled --ropchain as a ropper-style Python struct payload (pack(...) lines) with the exact stack frame and padding (x86/x86-64 only). An lc(reg, const) step's optional second argument supplies the constant it loads. Requires --ropchain; cannot be combined with --output json/csv or --tuple")
         self.argparser.add_argument('--op', type=str, metavar='<op>', help='search for operation')
         self.argparser.add_argument('--operands', type=str, metavar='<reg>', nargs='+', help='operation operands, positionally (op1 op2 op3 ...); e.g. --op mov --operands rdi rax')
         # LEGACY
@@ -175,6 +176,17 @@ class ArgumentParser:
         # structured --output (json/csv).
         if args.tuple and args.output != 'text':
             debug.error(f'--tuple cannot be combined with --output {args.output} (it applies to text output only)')
+
+        # --output-payload is its own rendering of an assembled chain; it only
+        # makes sense for --ropchain and must not silently discard a structured
+        # --output or a --tuple rendering.
+        if args.output_payload:
+            if not args.ropchain:
+                debug.error('--output-payload requires --ropchain (it renders an assembled ROP chain as a struct payload)')
+            if args.output != 'text':
+                debug.error(f'--output-payload cannot be combined with --output {args.output}')
+            if args.tuple:
+                debug.error('--output-payload cannot be combined with --tuple')
 
         if args.base:
             # args.binary may be None for a version-only invocation (--version

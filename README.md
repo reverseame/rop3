@@ -16,7 +16,7 @@ rop3 is a tool developed in [Python](https://www.python.org/downloads/) and it r
 - **Relocation**: rebase any binary (ELF/PE/Mach-O) with `--base`, one address per binary.
 - **Bad-char filtering**: avoid bytes in the gadget address (`--badchar`) and/or in the gadget opcode bytes (`--badchar-bytes`). By default, duplicate gadgets prefer canary-free addresses (`0x00`, `0x0a`, `0x0d`, `0xff`); disable with `--keep-canary-address`.
 - **Symbol annotation**: with `--symbols`, each gadget is tagged with the nearest symbol (`name+offset`) when the binary is not stripped.
-- **Output formats**: human-readable text (default), machine-readable `--output json`/`--output csv` for scripting, or `--tuple` for a compact `<op, operands, written regs, read regs>` line per gadget. Colors are emitted only on a TTY. With `--verbose`, rop3 also prints a per-binary summary (format, architecture, bit width, instruction alignment and executable sections).
+- **Output formats**: human-readable text (default), machine-readable `--output json`/`--output csv` for scripting, or `--tuple` for a compact `<op, operands, written regs, read regs>` line per gadget. `--output-payload` renders an assembled `--ropchain` as a ropper-style Python `struct` payload (`pack(...)` lines) with the exact stack frame — gadget addresses, the constants `lc` loads, and correctly-sized padding (x86/x86-64). Colors are emitted only on a TTY. With `--verbose`, rop3 also prints a per-binary summary (format, architecture, bit width, instruction alignment and executable sections).
 - **Interactive mode**: `--interactive` scans the binary once and drops into a REPL to explore gadgets, operations and chains without re-scanning.
 - **Performance**: parallel scanning across processes (`--jobs N`) and an optional on-disk gadget cache (`--cache`) for repeated runs over the same file.
 - **Library API**: use rop3 programmatically through the `Rop3` class (see [Use as a library](#use-as-a-library)).
@@ -76,7 +76,7 @@ usage: rop3.py [-h] [-v] [--depth <bytes>] [--all] [--rop | --no-rop]
                [--binary <file> [<file> ...]] [--badchar <hex> [<hex> ...]]
                [--badchar-bytes <hex> [<hex> ...]] [--keep-canary-address]
                [--base <hex> [<hex> ...]] [--arch <name>] [--symbols]
-               [--output {text,json,csv}] [--tuple] [--op <op>]
+               [--output {text,json,csv}] [--tuple] [--output-payload] [--op <op>]
                [--operands <reg> [<reg> ...]] [--dst <reg>] [--src <reg>]
                [--ropchain <file>] [--exhaustive | --no-exhaustive]
                [--legacy-ropchain | --no-legacy-ropchain]
@@ -123,6 +123,7 @@ options:
   --output {text,json,csv}
                         output format (default: text)
   --tuple               print each gadget as the tuple <op_name, op1[, op2], written registers, read registers> (overrides --output text)
+  --output-payload      emit the assembled --ropchain as a ropper-style Python struct payload (pack(...) lines) with the exact stack frame and padding (x86/x86-64 only). An lc(reg, const) step's optional second argument supplies the constant it loads. Requires --ropchain; cannot be combined with --output json/csv or --tuple
   --op <op>             search for operation
   --operands <reg> [<reg> ...]
                         operation operands, positionally (op1 op2 op3 ...); e.g. --op mov --operands rdi rax
@@ -193,6 +194,31 @@ st(REG2, REG1)
 ```
 
 `--legacy-ropchain` restores the pre-`free` behavior (one global identity per name for the whole file); under it, `free` is only approximated (a parse-time rename of later occurrences) rather than a true order-aware release.
+
+### Payload output
+
+With `--output-payload`, rop3 renders the assembled chain as a ready-to-run Python `struct` payload instead of the gadget listing — the ropper-style `pack(...)` form you drop into an exploit. It lays out the **exact stack frame**: each gadget's address, the constants its `lc` steps load, and correctly-sized padding for side-effect pops (`pop rbp`) and stack adjustments (`add rsp, N`, a `ret <imm>` tail). The `lc` operation takes an **optional second argument** — the constant to load into its register — which is used *only* by the payload (it never changes gadget matching):
+
+```
+; chain.txt
+lc(rdi, 0xdeadbeef)
+lc(rsi, 0x1337)
+```
+
+```Shell
+$ python rop3.py --binary ./a.out --ropchain chain.txt --output-payload
+#!/usr/bin/env python3
+from struct import pack
+
+p = b''
+p += pack('<Q', 0x00000000000195db)  # pop rdi ; ret
+p += pack('<Q', 0x00000000deadbeef)  # rdi = 0xdeadbeef
+p += pack('<Q', 0x00000000000195d9)  # pop rsi ; pop r15 ; ret
+p += pack('<Q', 0x0000000000001337)  # rsi = 0x1337
+p += pack('<Q', 0x4141414141414141)  # padding (r15)
+```
+
+An `lc` with no constant renders a `0xdeadbeef…` placeholder annotated `<SET VALUE>`. Padding defaults to `0x4141…`, truncated to the pointer width (`<I`/`0x41414141` on 32-bit). A gadget whose stack effect cannot be determined statically (`leave ; ret`, a stack pivot, `sub rsp`, an indirect `jmp reg` tail) still emits, with the affected word flagged `# !! … verify manually`. `--base` relocations are reflected in the addresses. Payload output is supported on x86/x86-64; other architectures report that cleanly and the chain still assembles. It requires `--ropchain` and cannot be combined with `--output json`/`--output csv` or `--tuple`.
 
 ### Interactive mode
 

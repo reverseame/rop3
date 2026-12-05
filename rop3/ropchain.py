@@ -23,7 +23,7 @@ from typing import Iterator
 import rop3.debug as debug
 import rop3.utils as utils
 
-from rop3.arch import arch_singleton
+from rop3.arch import arch_singleton, PayloadUnsupported
 
 from .gadget import Gadget, heuristic_basic_count
 from .operation import OperationDef, is_immediate, is_abstract_name
@@ -91,33 +91,34 @@ class RopChain:
         self.gadfinder = gadfinder
         self._analyzer = SymbolicAnalyzer()
         self.last_symbolic_result = None
+        self.last_payload = None
 
     def search_from_files(self, binaries: list[str], ropfile, base=None, badchars=None,
                           badchar_bytes=None, arch=None, symbols=False,
                           symbolic=False, legacy=False, raw=False,
-                          alias_window=None) -> Iterator[list[Gadget]]:
+                          alias_window=None, output_payload=False) -> Iterator[list[Gadget]]:
         gadgets = self.gadfinder.find(binaries, base=base, badchars=badchars,
                                       badchar_bytes=badchar_bytes, arch=arch, symbols=symbols,
                                       raw=raw)
         return self.search_from_gadgets(gadgets, ropfile, symbolic=symbolic, legacy=legacy,
                                         binaries=binaries, base=base, badchars=badchars,
                                         badchar_bytes=badchar_bytes, arch=arch, raw=raw,
-                                        alias_window=alias_window)
+                                        alias_window=alias_window, output_payload=output_payload)
 
     def search_from_gadgets(self, gadgets, ropfile, symbolic=False, legacy=False,
                             binaries=None, base=None, badchars=None,
                             badchar_bytes=None, arch=None, raw=False,
-                            alias_window=None) -> Iterator[list[Gadget]]:
+                            alias_window=None, output_payload=False) -> Iterator[list[Gadget]]:
         ropchain = self._parse_ropfile(ropfile)
         return self.search(gadgets, ropchain, symbolic=symbolic, legacy=legacy,
                            binaries=binaries, base=base, badchars=badchars,
                            badchar_bytes=badchar_bytes, arch=arch, raw=raw,
-                           alias_window=alias_window)
+                           alias_window=alias_window, output_payload=output_payload)
 
     def search(self, gadgets, ropchain, prune_equivalent=True,
                symbolic=False, legacy=False, binaries=None, base=None,
                badchars=None, badchar_bytes=None, arch=None, raw=False,
-               alias_window=None) -> Iterator[list[Gadget]]:
+               alias_window=None, output_payload=False) -> Iterator[list[Gadget]]:
         '''
         `ropchain` is the parsed request: a list of steps ({op, operands}), or
         a `free(NAME)` directive step ({op: 'free', free: NAME}) releasing a
@@ -153,10 +154,12 @@ class RopChain:
         realizations = self.gadfinder.classify_ropchain(gadgets, ropchain, legacy=legacy)
         found = False
         for bundle, free_events in realizations:
+            steps = [step for step, _ in bundle]
             try:
                 for solution in self._assemble(bundle, prune_equivalent, free_events, legacy):
                     found = True
                     self._symbolic_check(solution, symbolic, alias_window)
+                    self._payload_check(solution, steps, output_payload)
                     yield solution
             except RopChainNotFound:
                 continue
@@ -205,6 +208,104 @@ class RopChain:
         if not result.reached:
             debug.warning('concolic emulation did not reach the final gadget: '
                           'the chain may not transfer control as expected')
+
+    def _payload_check(self, solution: list[Gadget], steps: list[dict],
+                       enabled: bool) -> None:
+        '''
+        Build the ropper-style stack payload for an assembled chain and store it
+        on `last_payload` for the output layer (--output-payload), mirroring how
+        `_symbolic_check` surfaces `last_symbolic_result`. Does nothing unless
+        enabled.
+
+        The payload is the exact linear stack image the chain needs: each gadget
+        contributes its address, the words it consumes before its terminator
+        (its own pops / `add rsp` padding, from Architecture.payload_frame), and
+        -- for a `ret imm` tail -- padding that lands after the *next* gadget's
+        address. A `lc` step carrying an optional constant (its payload-only
+        second operand) fills the slot of the register it loads; every other
+        popped/adjusted word is padding. Words whose stack effect could not be
+        determined statically are flagged for manual review.
+
+        `steps` is parallel to `solution` (one primitive step per gadget). If the
+        two ever diverge (a legacy-engine edge), constant mapping is skipped and
+        every popped word is rendered as padding -- addresses and padding counts
+        stay correct regardless.
+        '''
+        self.last_payload = None
+        if not enabled:
+            return
+
+        arch = arch_singleton.arch
+        try:
+            frames = [arch.payload_frame(g) for g in solution]
+        except PayloadUnsupported as exc:
+            self.last_payload = {'supported': False, 'reason': str(exc)}
+            return
+
+        aligned = len(steps) == len(solution)
+        word = arch.address_size
+        words: list[dict] = []
+        prev_frame = None
+
+        for i, gadget in enumerate(solution):
+            frame = frames[i]
+            # This gadget's address: the first word of the chain, or the word
+            # the previous gadget's return terminator pops.
+            words.append({'value': gadget.vaddr, 'role': 'gadget',
+                          'comment': self._gadget_comment(gadget)})
+
+            # A `ret imm` in the previous gadget discards its trailing padding
+            # *after* transferring control here, so those words sit right after
+            # this gadget's address on the stack.
+            if prev_frame is not None and prev_frame.trailing_pad:
+                for _ in range(prev_frame.trailing_pad):
+                    words.append({'value': None, 'role': 'padding',
+                                  'comment': 'padding (ret imm adjustment)'})
+
+            step = steps[i] if aligned else None
+            const = step.get('payload_const') if step else None
+            is_lc = bool(step) and step.get('op') == 'lc'
+            dst = arch.normalize_reg(gadget.slot_op1) if (is_lc and gadget.slot_op1) else None
+            const_placed = False
+
+            for kind, reg in frame.slots:
+                if kind == 'pop' and reg is not None and reg == dst and not const_placed:
+                    # The word this lc loads into its destination register.
+                    const_placed = True
+                    if const is not None:
+                        words.append({'value': const, 'role': 'value',
+                                      'comment': f'{reg} = {hex(const)}'})
+                    else:
+                        words.append({'value': None, 'role': 'value',
+                                      'comment': f'{reg} = <SET VALUE>'})
+                elif kind == 'pop' and reg is not None:
+                    words.append({'value': None, 'role': 'padding',
+                                  'comment': f'padding ({reg})'})
+                else:
+                    words.append({'value': None, 'role': 'padding',
+                                  'comment': 'padding'})
+
+            # An inexact frame consumed an undetermined amount of stack (a
+            # leave, pivot, sub rsp, ...). The best-effort slots above cover the
+            # determinable prefix; flag the rest so the user verifies it (and
+            # knows the following gadget addresses may be misplaced).
+            if not frame.exact:
+                words.append({'value': None, 'role': 'unknown',
+                              'comment': 'gadget has an undeterminable stack '
+                                         'effect, verify manually'})
+
+            prev_frame = frame
+
+        self.last_payload = {'supported': True, 'word': word,
+                             'endianness': 'little', 'words': words}
+
+    @staticmethod
+    def _gadget_comment(gadget: Gadget) -> str:
+        ''' The disassembly annotation placed after a gadget-address word. '''
+        text = gadget.text_repr
+        if getattr(gadget, 'symbol', None):
+            text += f'  <{gadget.symbol}>'
+        return text
 
     def _assemble(self, bundle, prune_equivalent, free_events=(), legacy=False) -> Iterator[list[Gadget]]:
         ''' Resolve one realization's register slots and assemble it. `bundle`
@@ -517,11 +618,22 @@ class RopChain:
                         debug.error(f'{ropfile}: Line {i}: {line}: {exc}')
                     continue
                 operands = self._strip_legacy_commas(op_name, raw)
-                ret.append({
+                step = {
                     'data': match.group(0),
                     'op': op_name,
                     'operands': operands,
-                })
+                }
+                # `lc(reg, const)` takes an optional second argument: the
+                # constant it loads. It is payload-only -- it never affects
+                # gadget matching (bind_step reads only `lc`'s single operand) --
+                # and is surfaced solely by --output-payload.
+                if op_name == 'lc' and len(operands) >= 2:
+                    try:
+                        step['payload_const'] = int(operands[1], 0)
+                    except ValueError:
+                        debug.error(f'{ropfile}: Line {i}: {line}: '
+                                    f"lc constant '{operands[1]}' is not an integer")
+                ret.append(step)
             elif COMMENT.search(line):
                 pass
             else:

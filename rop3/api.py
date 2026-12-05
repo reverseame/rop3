@@ -128,7 +128,8 @@ class Rop3:
             `operands` are positional: op1, op2, op3, ... '''
         return self._finder.find_op_from_gadgets(self.gadgets(), op, operands)
 
-    def ropchain(self, ropfile, legacy=False, symbolic=False, alias_window=None):
+    def ropchain(self, ropfile, legacy=False, symbolic=False, alias_window=None,
+                 output_payload=False):
         ''' Iterator over ROP chains satisfying the operations in `ropfile`.
             `symbolic` enables the optional Triton-based concolic validation
             pass on each assembled chain (off by default); `alias_window` sets
@@ -136,15 +137,18 @@ class Rop3:
             `base`/etc. are passed through so a `raw(...)` step (see
             RopChain._parse_raw_line) can run its direct literal scan.
 
+            `output_payload` builds the ropper-style stack payload for each
+            consumed chain, readable via `last_payload`.
+
             The RopChain runner is retained on the instance so a caller can read
-            `last_symbolic_result` for the chain it just consumed (the output
-            layer uses this to print the memory report after each chain). '''
+            `last_symbolic_result` / `last_payload` for the chain it just
+            consumed (the output layer uses these after each chain). '''
         self._last_ropchain = RopChain(self._finder)
         return self._last_ropchain.search_from_gadgets(
             self.gadgets(), ropfile, legacy=legacy, symbolic=symbolic,
             binaries=self.binaries, base=self.base, badchars=self.badchars,
             badchar_bytes=self.badchar_bytes, arch=self.arch, raw=self.raw,
-            alias_window=alias_window)
+            alias_window=alias_window, output_payload=output_payload)
 
     @property
     def last_symbolic_result(self):
@@ -153,3 +157,11 @@ class Rop3:
             been pulled yet. '''
         return None if self._last_ropchain is None \
             else self._last_ropchain.last_symbolic_result
+
+    @property
+    def last_payload(self):
+        ''' The ropper-style stack payload of the most recently consumed
+            --ropchain solution, or None when payload output was off / no chain
+            has been pulled yet (see RopChain._payload_check). '''
+        return None if self._last_ropchain is None \
+            else self._last_ropchain.last_payload

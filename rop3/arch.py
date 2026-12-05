@@ -16,11 +16,51 @@ along with rop3. If not, see <https://www.gnu.org/licenses/>.
 '''
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 
 import capstone
 
 from rop3.search import (galileo_scan, backwards_framed_search,
                          _ropblock_prologue_index)
+
+
+class PayloadUnsupported(Exception):
+    ''' Raised by Architecture.payload_frame when ropper-style payload emission
+        (--output-payload) is not implemented for an architecture. The exact,
+        word-by-word stack frame of a gadget is ISA specific; today only x86 and
+        x86-64 compute it. The chain still assembles normally -- only the payload
+        rendering is unavailable. '''
+    pass
+
+
+@dataclass
+class StackFrame:
+    ''' The exact stack words a single gadget consumes, for ropper-style payload
+        emission (--output-payload). Describes the frame *relative to the gadget's
+        own entry*; the payload builder stitches successive frames into a linear
+        stack image (see RopChain._payload_check).
+
+        - `slots`: ordered words consumed *before* the terminator transfers
+          control -- the gadget's own pops and stack adjustments. Each is a
+          (kind, reg) pair: kind 'pop' restores `reg` from the stack (reg is the
+          normalized register name), kind 'pad' is a don't-care word (a `reg` of
+          None) from a stack adjustment (`add rsp, N`) or an unmodelled pop.
+        - `trailing_pad`: count of words the terminator discards *after* popping
+          the return address (x86 `ret imm` / `retf imm`). These sit right after
+          the *next* gadget's address on the stack.
+        - `consumes_return_address`: True when the terminator pops the next
+          gadget's address off the stack (x86 ret/retf). False for a chain-ending
+          tail that does not (e.g. a terminating `syscall`, or an indirect
+          `jmp reg`).
+        - `exact`: False when the frame could not be fully determined statically
+          (e.g. `leave`, a stack pivot, `sub rsp`, an indirect branch tail, or a
+          `pop` into memory). The payload is still emitted, with the affected
+          words flagged for manual review. '''
+    slots: list = field(default_factory=list)
+    trailing_pad: int = 0
+    consumes_return_address: bool = True
+    exact: bool = True
+
 
 class Architecture(ABC):
     """Abstract base class for all architectures"""
@@ -296,6 +336,17 @@ class Architecture(ABC):
             byte-aligned (1); RISC-V is 4-byte aligned, or 2-byte when the
             compressed (C) extension is present. '''
         pass
+
+    def payload_frame(self, gadget) -> StackFrame:
+        ''' The exact per-gadget stack frame for ropper-style payload emission
+            (--output-payload): a StackFrame describing the words `gadget`
+            consumes off the stack and whether its terminator pops the next
+            gadget's address. ISA specific; the default raises PayloadUnsupported
+            so architectures that have not implemented it degrade cleanly (the
+            chain still assembles -- only the payload rendering is unavailable).
+            Implemented for x86 / x86-64. '''
+        raise PayloadUnsupported(
+            f'payload output (--output-payload) is not supported for {self.name}')
 
     @property
     @abstractmethod

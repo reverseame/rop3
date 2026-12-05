@@ -200,6 +200,78 @@ def pack_addr(addr, size=8):
 
     return struct.pack(formater, addr)
 
+def pack_fmt(size=8, endianness='little'):
+    ''' The struct format string for one stack word: 'Q' (8-byte) or 'I'
+        (4-byte) with the byte-order prefix for `endianness`. Mirrors the width
+        logic of pack_addr, used to render ropper-style --output-payload lines
+        (`pack('<Q', ...)`). '''
+    if size == 8:
+        code = 'Q'
+    elif size == 4:
+        code = 'I'
+    else:
+        raise ValueError(f'unsupported address size: {size}')
+    prefix = '>' if endianness == 'big' else '<'
+    return prefix + code
+
+def output_payload(chains, payload_report, exhaustive=False):
+    ''' Emit an assembled ROP chain as a ropper-style Python `struct` payload
+        (--output-payload): a runnable script of `pack(...)` lines with the exact
+        stack frame -- gadget addresses, the constants `lc` loads, and correctly
+        sized padding for side-effect pops and stack adjustments.
+
+        `payload_report` is a zero-arg getter returning the payload layout
+        (RopChain.last_payload) for the chain just produced; it is read
+        immediately after each chain is pulled, mirroring the --symbolic report
+        contract. Honors the --exhaustive laziness contract: without it, only the
+        first chain is consumed (a payload is a single concrete artifact). '''
+    for idx, chain in enumerate(chains, 1):
+        payload = payload_report()
+        _print_payload(payload, idx if exhaustive else None)
+        if not exhaustive:
+            break
+
+def _print_payload(payload, idx=None):
+    if idx is not None:
+        print('#' * 40 + f' Payload {idx} ' + '#' * 40)
+
+    if not payload:
+        print('# no payload available for this chain')
+        print()
+        return
+    if not payload.get('supported', False):
+        print(f"# {payload.get('reason', 'payload output not supported')}")
+        print()
+        return
+
+    size = payload['word']
+    fmt = pack_fmt(size, payload.get('endianness', 'little'))
+    mask = (1 << (size * 8)) - 1
+    hexw = size * 2
+    pad_word = int(('41' * size), 16)          # 0x4141...  recognizable filler
+    unset_word = 0xdeadbeefdeadbeef & mask      # 0xdead...  "fill me in"
+
+    def fmt_word(value):
+        return f'0x{(value & mask):0{hexw}x}'
+
+    print('#!/usr/bin/env python3')
+    print('from struct import pack')
+    print()
+    print("p = b''")
+    for word in payload['words']:
+        role = word['role']
+        value = word['value']
+        if value is None:
+            value = unset_word if role == 'value' else pad_word
+        line = f"p += pack('{fmt}', {fmt_word(value)})"
+        comment = word.get('comment')
+        if role == 'unknown':
+            comment = f'!! {comment}'
+        if comment:
+            line += f'  # {comment}'
+        print(line)
+    print()
+
 def read_file(filename, flags='r'):
     with open(filename, flags) as f:
         return f.read()

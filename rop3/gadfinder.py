@@ -284,6 +284,16 @@ class GadFinder:
                 from rop3.ropchain import RopChainNotFound
                 raise RopChainNotFound(
                     f'{step.get("data", step["op"])}: no realization for operation')
+            # Carry an `lc` step's payload-only constant (its optional second
+            # operand) onto the realized lc primitive(s) so the payload builder
+            # can fill the loaded register's stack slot. lc is primitive, so each
+            # alternative is a single lc primitive (incl. RISC-V's several load
+            # forms); matching is unaffected (the constant is never an operand).
+            if step.get('payload_const') is not None and step.get('op') == 'lc':
+                for chain in alternatives:
+                    for prim in chain:
+                        if prim.get('op') == 'lc':
+                            prim['payload_const'] = step['payload_const']
             per_step_alternatives.append(
                 [self._prepare_temp_slots(chain, legacy, temp_fresh)
                  for chain in alternatives])

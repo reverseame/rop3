@@ -61,11 +61,16 @@ def main():
                 if args.ropchain:
                     result = rop.ropchain(args.ropchain, legacy=args.legacy_ropchain,
                                           symbolic=args.symbolic,
-                                          alias_window=args.alias_window)
-                    symbolic_report = ((lambda: rop.last_symbolic_result)
-                                       if args.symbolic else None)
-                    utils.output_ropchains(result, out_fmt, exhaustive=args.exhaustive,
-                                           symbolic_report=symbolic_report)
+                                          alias_window=args.alias_window,
+                                          output_payload=args.output_payload)
+                    if args.output_payload:
+                        utils.output_payload(result, lambda: rop.last_payload,
+                                             exhaustive=args.exhaustive)
+                    else:
+                        symbolic_report = ((lambda: rop.last_symbolic_result)
+                                           if args.symbolic else None)
+                        utils.output_ropchains(result, out_fmt, exhaustive=args.exhaustive,
+                                               symbolic_report=symbolic_report)
                 elif args.op:
                     result = rop.find_op(args.op, operands=args.operands)
                     if result and isinstance(result[0], list):

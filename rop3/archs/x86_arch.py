@@ -17,7 +17,7 @@ along with rop3. If not, see <https://www.gnu.org/licenses/>.
 
 import capstone
 import capstone.x86_const as x86_const
-from rop3.arch import Architecture
+from rop3.arch import Architecture, StackFrame
 
 REGS: dict[str, dict] = {
     'rax': {'bytes': 8, 'sub': [('eax', 4), ('ax', 2), ('ah', 1), ('al', 1)]},
@@ -228,6 +228,111 @@ class X86_Architecture(Architecture):
         if m == 'push':           # push rsp reads sp as source; its adjust is implicit
             return False
         return super().is_stack_pivot(insn)
+
+    def _writes_sp(self, insn, sp: str) -> bool:
+        ''' Whether `insn` writes the stack pointer (by name, normalized). '''
+        return any(insn.reg_name(rid)
+                   and self.normalize_reg(insn.reg_name(rid)) == sp
+                   for rid in self.written_registers(insn))
+
+    def payload_frame(self, gadget) -> StackFrame:
+        ''' Exact per-gadget stack frame for --output-payload (see
+            Architecture.payload_frame / StackFrame). Walks the gadget's decoded
+            instructions, accounting for every word it consumes off the stack:
+            `pop reg` (an attacker-controlled word), `add rsp, N` / `lea rsp,
+            [rsp+N]` padding, and a `ret imm` tail's trailing discard. Anything
+            whose stack effect is not statically determinable (`leave`, a stack
+            pivot, `sub rsp`, an indirect `jmp`/`call` tail, `pop` into memory or
+            into rsp) marks the frame inexact so the renderer can flag it. '''
+        frame = StackFrame()
+        word = self.address_size
+        sp = self.normalize_reg(self.sp)
+        determinable = True     # cleared once an effect can no longer be tracked
+
+        def pad(n: int):
+            for _ in range(n):
+                frame.slots.append(('pad', None))
+
+        for insn in gadget.decodes:
+            m = self.base_mnemonic(insn.mnemonic)
+            ops = insn.operands
+
+            # Return terminators pop the next gadget's address off the stack.
+            if m in ('ret', 'retf'):
+                if ops and ops[0].type == self.op_imm:
+                    imm = ops[0].imm
+                    if imm >= 0 and imm % word == 0:
+                        frame.trailing_pad = imm // word
+                    else:
+                        frame.exact = False
+                frame.consumes_return_address = True
+                return frame
+
+            # Any other control-flow tail (indirect `jmp reg`/`call reg`, or a
+            # direct jmp/call) ends the gadget without popping a return address.
+            if self.is_pc_reg_write(insn) or m in ('jmp', 'call'):
+                frame.exact = False
+                frame.consumes_return_address = False
+                return frame
+
+            if m == 'pop':
+                if ops and ops[0].type == self.op_reg:
+                    reg = self.normalize_reg(insn.reg_name(ops[0].reg))
+                    if reg == sp:                 # pop rsp pivots the stack
+                        frame.exact = False
+                        if determinable:
+                            pad(1)
+                        determinable = False
+                    elif determinable:
+                        frame.slots.append(('pop', reg))
+                    else:
+                        pad(1)
+                else:                              # pop [mem] / pop seg
+                    frame.exact = False
+                    if determinable:
+                        pad(1)
+                continue
+
+            # `add rsp, N` / `sub rsp, N`: a direct stack-pointer adjustment.
+            if m in ('add', 'sub') and len(ops) == 2 \
+                    and ops[0].type == self.op_reg \
+                    and self.normalize_reg(insn.reg_name(ops[0].reg)) == sp \
+                    and ops[1].type == self.op_imm:
+                delta = ops[1].imm if m == 'add' else -ops[1].imm
+                if determinable and delta >= 0 and delta % word == 0:
+                    pad(delta // word)
+                else:
+                    frame.exact = False
+                    determinable = False
+                continue
+
+            # `lea rsp, [rsp + disp]`: the other common stack adjustment form.
+            if m == 'lea' and len(ops) == 2 and ops[0].type == self.op_reg \
+                    and self.normalize_reg(insn.reg_name(ops[0].reg)) == sp \
+                    and ops[1].type == self.op_mem:
+                mem = ops[1].mem
+                base_ok = (mem.base != 0 and mem.index == 0
+                           and self.normalize_reg(insn.reg_name(mem.base)) == sp)
+                if determinable and base_ok and mem.disp >= 0 and mem.disp % word == 0:
+                    pad(mem.disp // word)
+                else:
+                    frame.exact = False
+                    determinable = False
+                continue
+
+            # Any remaining write to the stack pointer (leave, mov rsp,*, xchg
+            # *,rsp, push, enter, ...) is not statically modelled.
+            if self.is_stack_pivot(insn) or self._writes_sp(insn, sp):
+                frame.exact = False
+                determinable = False
+                continue
+
+            # Otherwise the instruction has no stack effect: ignore it.
+
+        # Fell through with no return/branch terminator (e.g. a raw `syscall`
+        # gadget): the gadget does not consume a following return address.
+        frame.consumes_return_address = False
+        return frame
 
     # --- ropblock (abstract-gadget) predicates ------------------------------
     #
